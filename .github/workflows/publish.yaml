@@ -125,20 +125,28 @@ jobs:
         env:
           BUILT_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
+          modden_digest=""
+          org_digest=""
           check_tag() {
             local name="$1" config="$2" image="$3"
             local raw error_file="$RUNNER_TEMP/${name}-inspect-error"
             if raw="$(DOCKER_CONFIG="$config" docker buildx imagetools inspect \
               --raw "$image:sha-$GITHUB_SHA" 2>"$error_file")"; then
+              [ -n "$raw" ] || {
+                echo "::error::empty manifest for $image:sha-$GITHUB_SHA"
+                exit 1
+              }
               local existing_digest
               existing_digest="sha256:$(printf '%s' "$raw" | sha256sum | cut -d' ' -f1)"
-              if [ "$existing_digest" != "$BUILT_DIGEST" ]; then
-                echo "::error::$image:sha-$GITHUB_SHA already exists as $existing_digest; expected $BUILT_DIGEST"
-                exit 1
-              fi
               echo "${name}_exists=true" >> "$GITHUB_OUTPUT"
+              echo "${name}_digest=$existing_digest" >> "$GITHUB_OUTPUT"
+              case "$name" in
+                modden) modden_digest="$existing_digest" ;;
+                org) org_digest="$existing_digest" ;;
+              esac
             elif grep -qiE 'manifest unknown|not found|no such manifest|404' "$error_file"; then
               echo "${name}_exists=false" >> "$GITHUB_OUTPUT"
+              echo "${name}_digest=" >> "$GITHUB_OUTPUT"
             else
               cat "$error_file" >&2
               exit 1
@@ -146,6 +154,47 @@ jobs:
           }
           check_tag modden "$RUNNER_TEMP/docker-modden" "$IMAGE"
           check_tag org "$RUNNER_TEMP/docker-org" "$ORG_IMAGE"
+          if [ -n "$modden_digest" ] && [ -n "$org_digest" ] && [ "$modden_digest" != "$org_digest" ]; then
+            echo "::error::immutable SHA tags disagree: $IMAGE is $modden_digest but $ORG_IMAGE is $org_digest"
+            exit 1
+          fi
+          if [ -n "$modden_digest" ]; then
+            echo "canonical_source=modden" >> "$GITHUB_OUTPUT"
+            echo "canonical_digest=$modden_digest" >> "$GITHUB_OUTPUT"
+            canonical_digest="$modden_digest"
+          elif [ -n "$org_digest" ]; then
+            echo "canonical_source=org" >> "$GITHUB_OUTPUT"
+            echo "canonical_digest=$org_digest" >> "$GITHUB_OUTPUT"
+            canonical_digest="$org_digest"
+          else
+            echo "canonical_source=built" >> "$GITHUB_OUTPUT"
+            echo "canonical_digest=$BUILT_DIGEST" >> "$GITHUB_OUTPUT"
+            canonical_digest="$BUILT_DIGEST"
+          fi
+          if [ "$canonical_digest" != "$BUILT_DIGEST" ]; then
+            echo "::warning::reusing immutable image digest $canonical_digest; rebuilt digest is $BUILT_DIGEST"
+          fi
+
+      - name: Resolve publish image
+        env:
+          CANONICAL_SOURCE: ${{ steps.immutable.outputs.canonical_source }}
+          CANONICAL_DIGEST: ${{ steps.immutable.outputs.canonical_digest }}
+        run: |
+          if [ "$CANONICAL_SOURCE" = built ]; then
+            exit 0
+          fi
+          if [ "$CANONICAL_SOURCE" = modden ]; then
+            source_image="$IMAGE"
+            source_config="$RUNNER_TEMP/docker-modden"
+          else
+            source_image="$ORG_IMAGE"
+            source_config="$RUNNER_TEMP/docker-org"
+          fi
+          docker --config "$source_config" pull "$source_image@$CANONICAL_DIGEST"
+          docker tag "$source_image@$CANONICAL_DIGEST" "$IMAGE:sha-$GITHUB_SHA"
+          docker tag "$source_image@$CANONICAL_DIGEST" "$ORG_IMAGE:sha-$GITHUB_SHA"
+          docker tag "$source_image@$CANONICAL_DIGEST" "$IMAGE:main"
+          docker tag "$source_image@$CANONICAL_DIGEST" "$ORG_IMAGE:main"
 
       - name: Push modden full-SHA tag
         if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs['dry-run'] == false) && steps.immutable.outputs.modden_exists != 'true'
