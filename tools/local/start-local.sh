@@ -77,6 +77,7 @@ echo "==> starting metering-service"
   OIDC_CLAIMS_DEBUG=false \
   OIDC_DEVELOPMENT_MODE=true \
   OIDC_TEST_LOGIN=true \
+  KEY_LOGIN_ENABLED=true \
   MODEL_CATALOG_FILE="$ROOT/tools/local/model-catalog.yaml" \
   MODEL_ACCESS_ENFORCEMENT=observe \
   DEFAULT_KEY_EXPIRY_HOURS=2160 \

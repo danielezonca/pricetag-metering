@@ -173,6 +173,11 @@ type Config struct {
 	AllowUnauthenticatedAdmin bool
 	// SessionCookieSecure defaults true. Disable only for local HTTP testing.
 	SessionCookieSecure bool
+	// KeyLoginEnabled exposes the API-key login form and POST /login key path.
+	// It is off by default when OIDC is enabled: a key-derived session has no
+	// IdP group claims, which breaks key management and onboarding. Local
+	// demos can opt back in with KEY_LOGIN_ENABLED=true.
+	KeyLoginEnabled bool
 
 	// DefaultGroup is attributed to callers whose group cannot be
 	// resolved from a header or from the Kubernetes adapter.
@@ -491,6 +496,7 @@ func (k Kubernetes) Enabled() bool {
 // Load resolves configuration from the environment.
 func Load() Config {
 	dashboardUseRollups := envBool("DASHBOARD_USE_ROLLUPS", false)
+	oidcEnabled := envBool("OIDC_ENABLED", false)
 	// Preserve the old freshness behavior whenever a deployment explicitly
 	// enables rollup reads, while making the raw-read default safe for the
 	// hour-wide live-upsert lock. Operators can explicitly override either
@@ -623,8 +629,9 @@ func Load() Config {
 			RequiredGroups:      envListDefault("ACCESS_REQUIRED_GROUPS", []string{"enmaas-users"}),
 			AllowUnknownCountry: envBool("ACCESS_UNKNOWN_COUNTRY_ALLOW", false),
 		},
+		KeyLoginEnabled: envBool("KEY_LOGIN_ENABLED", !oidcEnabled),
 		OIDC: OIDC{
-			Enabled:               envBool("OIDC_ENABLED", false),
+			Enabled:               oidcEnabled,
 			ClaimsDebug:           envBool("OIDC_CLAIMS_DEBUG", false),
 			DevelopmentMode:       envBool("OIDC_DEVELOPMENT_MODE", false),
 			TestLogin:             envBool("OIDC_TEST_LOGIN", false),

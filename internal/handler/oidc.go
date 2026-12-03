@@ -251,6 +251,11 @@ func (h *AuthHandler) HandleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		oauth2.SetAuthURLParam("code_challenge", pkceChallenge(verifier)),
 		oauth2.SetAuthURLParam("code_challenge_method", "S256"),
 	}
+	if r.URL.Query().Get("reauth") == "1" {
+		// Refresh the IdP session so a new token carries current claims
+		// (notably groups). Used by the "sign in again" recovery banner.
+		options = append(options, oauth2.SetAuthURLParam("prompt", "login"))
+	}
 	if testPersona != "" {
 		// The local mock IdP reads login_hint as its persona key. Real
 		// providers would simply treat it as a username hint, but this

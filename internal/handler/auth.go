@@ -199,10 +199,29 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "login page not found", http.StatusInternalServerError)
 			return
 		}
+		if !keyLoginDisabled(h.cfg, h.oidc) {
+			data = bytes.Replace(data, []byte("<!-- KEY_LOGIN -->"), nil, 1)
+			data = bytes.Replace(data, []byte("<!-- /KEY_LOGIN -->"), nil, 1)
+		} else {
+			// A key-derived session carries no IdP groups; hide the form so
+			// users cannot bypass SSO and land in a broken key page.
+			start := bytes.Index(data, []byte("<!-- KEY_LOGIN -->"))
+			end := bytes.Index(data, []byte("<!-- /KEY_LOGIN -->"))
+			if start >= 0 && end > start {
+				data = append(data[:start], data[end+len("<!-- /KEY_LOGIN -->"):]...)
+			}
+		}
 		if h.oidc != nil {
 			data = bytes.Replace(data, []byte("<!-- OIDC_LOGIN -->"), []byte(`<a class="sso-button" href="/oauth/login">Sign in with Red Hat SSO</a>`), 1)
+			data = bytes.Replace(data, []byte("<!-- SSO_UNAVAILABLE -->"), nil, 1)
 		} else {
 			data = bytes.Replace(data, []byte("<!-- OIDC_LOGIN -->"), nil, 1)
+			if h.cfg.OIDC.Enabled {
+				data = bytes.Replace(data, []byte("<!-- SSO_UNAVAILABLE -->"),
+					[]byte(`<div class="error" style="border-color:#d29922;color:#d29922;background:rgba(210,153,34,.08)">SSO is temporarily unavailable; sign in with your API key.</div>`), 1)
+			} else {
+				data = bytes.Replace(data, []byte("<!-- SSO_UNAVAILABLE -->"), nil, 1)
+			}
 		}
 		// Local/demo shortcuts only: the mock IdP picker is shown below the
 		// production SSO link when explicitly enabled.
@@ -219,6 +238,10 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if keyLoginDisabled(h.cfg, h.oidc) {
+		http.Error(w, "API-key login is disabled; sign in with SSO", http.StatusForbidden)
 		return
 	}
 
@@ -292,6 +315,13 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	slog.Info("user logged in", "username", result.Username)
 	h.setCookie(w, result.Username, result.Groups, "", "api_key")
 	http.Redirect(w, r, h.loginDestination(r, result.Username), http.StatusFound)
+}
+
+// keyLoginDisabled disables the API-key form only when SSO is configured and
+// the operator has turned key login off. A deployment without OIDC keeps the
+// key path as its only login method.
+func keyLoginDisabled(cfg config.Config, oidc *oidcProvider) bool {
+	return oidc != nil && !cfg.KeyLoginEnabled
 }
 
 // loginDestination is where a successful login lands. Admins land on the
@@ -464,16 +494,43 @@ func (h *AuthHandler) oidcLogoutURL() (string, error) {
 	return target.String(), nil
 }
 
+// clearSessionCookie expires the browser session without contacting the IdP.
+func (h *AuthHandler) clearSessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     cookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   h.cfg.SessionCookieSecure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
 // RequireAuth gates a handler behind a valid session cookie. On success it
 // sets the identity headers so downstream handlers (Partner role checks,
-// whoami, etc.)
-// work unchanged.
+// whoami, etc.) work unchanged.
 func (h *AuthHandler) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		session := h.readCookie(r)
 		if session == nil {
 			http.Redirect(w, r, "/login", http.StatusFound)
 			return
+		}
+		// When SSO is configured, a key-derived or pre-method session has no
+		// trustworthy group claims. Force one fresh SSO login so the new token
+		// carries groups; the same rule retires all sessions created before
+		// the login-method field existed. Enforce this only while the provider
+		// is actually available: if InitOIDC failed, API-key login is the
+		// documented degradation path and the reauth URL would 404.
+		if h.cfg.OIDC.Enabled && h.oidc != nil {
+			validMethod := session.Method == "oidc" ||
+				(session.Method == "api_key" && h.cfg.KeyLoginEnabled)
+			if !validMethod {
+				h.clearSessionCookie(w)
+				http.Redirect(w, r, "/oauth/login?reauth=1", http.StatusFound)
+				return
+			}
 		}
 		if h.cfg.StandaloneManagement() {
 			if h.orgStore == nil {

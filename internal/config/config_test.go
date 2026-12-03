@@ -579,6 +579,23 @@ func TestEnvFloatRejectsNonPositive(t *testing.T) {
 	}
 }
 
+func TestKeyLoginDefaultsToSSOOnly(t *testing.T) {
+	t.Setenv("OIDC_ENABLED", "true")
+	t.Setenv("KEY_LOGIN_ENABLED", "")
+	if Load().KeyLoginEnabled {
+		t.Fatal("key login must default off when OIDC is enabled")
+	}
+	t.Setenv("OIDC_ENABLED", "false")
+	if !Load().KeyLoginEnabled {
+		t.Fatal("key login must default on when OIDC is disabled")
+	}
+	t.Setenv("OIDC_ENABLED", "true")
+	t.Setenv("KEY_LOGIN_ENABLED", "true")
+	if !Load().KeyLoginEnabled {
+		t.Fatal("KEY_LOGIN_ENABLED=true must override the default")
+	}
+}
+
 func TestM2MAuthAndLoginValidatorDefaults(t *testing.T) {
 	t.Setenv("M2M_AUTH_REQUIRED", "")
 	t.Setenv("M2M_SHARED_SECRET", "")

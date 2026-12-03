@@ -185,6 +185,8 @@ func (h *KeysHandler) HandleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		"isAdmin":           IsPartnerAdmin(r.Context(), h.cfg, h.store, r),
 		"isSuperAdmin":      IsPartnerSuperAdmin(r.Context(), h.cfg, h.store, r),
 		"keyServiceEnabled": h.cfg.KeyService.Enabled(),
+		"deploymentMode":    deploymentModeName(h.cfg.DeploymentMode),
+		"ssoEnabled":        h.cfg.OIDC.Enabled,
 		"impersonating":     impersonating,
 		"real_user":         "",
 		// "First Last" for the identity the page is showing (the impersonated
@@ -233,4 +235,12 @@ func (h *KeysHandler) HandleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	json.NewEncoder(w).Encode(resp) //nolint:errcheck // response already committed
+}
+
+// deploymentModeName reports the effective mode (empty means cluster).
+func deploymentModeName(mode config.DeploymentMode) string {
+	if mode == "" {
+		return string(config.DeploymentModeCluster)
+	}
+	return string(mode)
 }

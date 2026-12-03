@@ -228,6 +228,12 @@
 </header>
 
 <main class="pg">
+  <div class="banner hidden" id="reauth-banner" role="alert">
+    <b>Your SSO session is missing group information.</b>
+    <span id="reauth-copy">EnMaaS API keys need the groups claim from your identity provider.</span>
+    <a id="reauth-link" href="/oauth/login?reauth=1" style="color:var(--blu);font-weight:700">Sign in again with SSO</a>
+    <span id="reauth-tail">to refresh it.</span>
+  </div>
   <div class="scope-note" role="note">
     <span class="ico" aria-hidden="true">ⓘ</span>
     <div><b>EnMaaS usage.</b> This page shows the usage recorded by this EnMaaS deployment for you. It does not include other AI tools or platforms; check those tools for their usage and cost.</div>
@@ -542,7 +548,7 @@
 
 <script>
 (function () {
-  var state = {tab:'usage', admin:false, range:'mtd', from:'', to:'', keys:[], models:[], overview:null, revokeId:'', animateUsage:true, modelMetric:'cost', splitMetric:'cost', tableSort:{key:'cost',dir:'desc'}, timeline:[], tlMetric:'tokens'};
+  var state = {tab:'usage', admin:false, keysAllowed:true, range:'mtd', from:'', to:'', keys:[], models:[], overview:null, revokeId:'', animateUsage:true, modelMetric:'cost', splitMetric:'cost', tableSort:{key:'cost',dir:'desc'}, timeline:[], tlMetric:'tokens'};
   var COLORS = ['#4da0f8','#eba830','#a88cf8','#38d4c2','#e8554e','#f778ba','#b8d94a','#6e7bf2','#b07a48','#ff8c69','#79c0ff','#d2a8ff','#56d4dd','#e3b341','#8090a8'];
   var selfTlChart = null;
 
@@ -608,7 +614,7 @@
 
   /* ---------------- tabs ---------------- */
   function setTab(tab, push){
-    state.tab = tab === 'keys' ? 'keys' : 'usage';
+    state.tab = tab === 'keys' && state.keysAllowed ? 'keys' : 'usage';
     $('tab-usage').className = 'tab' + (state.tab==='usage'?' on':'');
     $('tab-keys').className = 'tab' + (state.tab==='keys'?' on':'');
     $('view-usage').className = state.tab==='usage' ? '' : 'hidden';
@@ -664,13 +670,30 @@
       // Workspace links mirror the role-gated tabs on every other page:
       // everyone has this personal page; managers get My team; admins get
       // the org-wide usage page; super admins also get the operator pages.
+      var groupCount = (d.groups || []).length;
+      var requiresGroups = d.deploymentMode !== 'standalone';
+      state.keysAllowed = !requiresGroups || groupCount > 0;
+      if(!state.keysAllowed){
+        // Session predates the groups scope (or the user has no groups):
+        // hide the keys surface and ask for a fresh SSO login.
+        $('tab-keys').style.display='none';
+        $('reauth-banner').className='banner';
+        if(!d.ssoEnabled){
+          // No SSO configured: the reauth URL would 404. Tell the user who can
+          // fix group membership instead of offering a dead link.
+          $('reauth-copy').textContent = 'API keys need group information from the identity provider.';
+          $('reauth-link').style.display='none';
+          $('reauth-tail').textContent = 'Contact the EnMaaS team to correct your group membership.';
+        }
+        if(state.tab==='keys') setTab('usage', false);
+      }
       if(d.isManager || d.isSuperAdmin) $('nav-team').style.display='';
       if(d.isAdmin || d.isSuperAdmin) $('nav-org').style.display='';
       if(d.isSuperAdmin){
         $('nav-routing').style.display='';
         $('nav-admin').style.display='';
       }
-      if(params && (params.get('tab')==='keys'||params.get('first')==='1')) setTab('keys', false);
+      if(state.keysAllowed && params && (params.get('tab')==='keys'||params.get('first')==='1')) setTab('keys', false);
     }).catch(function(){});
   }
 

@@ -39,15 +39,18 @@ button:hover{opacity:.9}
 <body>
 <div class="card">
   <h1>PriceTag</h1>
+  <!-- KEY_LOGIN -->
   <div class="subtitle">Sign in with your MaaS API key</div>
+  <!-- SSO_UNAVAILABLE -->
   <div class="error" id="err" style="display:none">Invalid API key. Check your key and try again.</div>
   <form method="POST" action="/login">
     <label for="api_key">API Key</label>
     <input type="password" id="api_key" name="api_key" placeholder="sk-oai-..." autocomplete="off" required autofocus>
     <button type="submit">Sign In</button>
   </form>
-  <!-- OIDC_LOGIN -->
   <div class="hint">Your key was provided by your team lead.</div>
+  <!-- /KEY_LOGIN -->
+  <!-- OIDC_LOGIN -->
   <!-- TEST_LOGIN -->
 </div>
 <script>
