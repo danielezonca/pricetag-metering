@@ -34,9 +34,10 @@ go vet ./...
    Required controls: internal service/listener split, NetworkPolicy, gateway
    authentication (mTLS or a rotated service credential), rate limits, and
    authorization tests.
-   This repository now contains an opt-in `M2M_AUTH_REQUIRED` /
-   `M2M_SHARED_SECRET` bearer check; enable it only as part of a coordinated
-   gateway rollout that injects the matching `Authorization` header.
+   This repository now contains a fail-closed `M2M_AUTH_REQUIRED` /
+   `M2M_SHARED_SECRET` bearer check (required by default); the deployment must
+   carry the secret and the gateway must inject the matching `Authorization`
+   header.
 2. **Validate and make ingestion idempotent.** This PR adds bounded bodies,
    strict CloudEvents validation, non-negative/range-checked token and status
    checks, and timestamp policy. A unique event identity with safe duplicate
@@ -46,7 +47,7 @@ go vet ./...
    [#7](https://github.com/redhat-et/pricetag-metering/issues/7) is run and
    verified in the target environment, ingestion remains at-least-once:
    replaying an event can double-count the ledger and hourly rollup. This is a
-   hard GA prerequisite and `M2M_AUTH_REQUIRED` must remain disabled.
+   hard GA prerequisite.
 3. **Define failure semantics explicitly.** Fail-open may be acceptable for
    dogfood availability, but GA quota enforcement and event delivery need a
    documented policy, alerting, and an operational kill switch.

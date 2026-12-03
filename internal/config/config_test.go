@@ -79,8 +79,8 @@ func TestDeploymentModeAndMaaSTLSConfiguration(t *testing.T) {
 	if cfg.DeploymentMode != DeploymentModeCluster || cfg.StandaloneManagement() {
 		t.Fatal("cluster must be the default deployment mode")
 	}
-	if !cfg.MaaSAPITLS.InsecureSkipVerify || !cfg.MaaSAPITLS.FollowRedirects || cfg.MaaSAPITLS.StrictKeyList {
-		t.Fatal("cluster must retain the legacy MaaS transport defaults")
+	if cfg.MaaSAPITLS.InsecureSkipVerify || !cfg.MaaSAPITLS.FollowRedirects || cfg.MaaSAPITLS.StrictKeyList {
+		t.Fatal("cluster must verify maas-api TLS by default (skip-verify is an explicit opt-in)")
 	}
 	t.Setenv("MANAGEMENT_API_SECRET", "set-without-mode")
 	t.Setenv("MANAGEMENT_PUBLIC_ORIGIN", "")
@@ -576,5 +576,49 @@ func TestEnvFloatRejectsNonPositive(t *testing.T) {
 		if got := envFloatAllowNonPositive(key, fallback); got != c.want {
 			t.Errorf("envFloatAllowNonPositive(%q) = %v, want %v", c.raw, got, c.want)
 		}
+	}
+}
+
+func TestM2MAuthAndLoginValidatorDefaults(t *testing.T) {
+	t.Setenv("M2M_AUTH_REQUIRED", "")
+	t.Setenv("M2M_SHARED_SECRET", "")
+	t.Setenv("MAAS_VALIDATE_URL", "")
+	t.Setenv("MAAS_VALIDATE_ALLOW_HTTP", "")
+	cfg := Load()
+	if !cfg.M2MAuthRequired {
+		t.Fatal("M2M authentication must default to required")
+	}
+	if !strings.HasPrefix(cfg.MaaSValidateURL, "https://") {
+		t.Fatalf("login validator must default to https, got %q", cfg.MaaSValidateURL)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("default configuration must validate: %v", err)
+	}
+
+	// Plaintext to a non-loopback host is refused unless explicitly allowed.
+	t.Setenv("MAAS_VALIDATE_URL", "http://maas-api:8080/internal/v1/api-keys/validate")
+	cfg = Load()
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("plaintext login validator must be rejected")
+	}
+	t.Setenv("MAAS_VALIDATE_ALLOW_HTTP", "true")
+	cfg = Load()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("explicit development opt-in must allow plaintext: %v", err)
+	}
+
+	// A loopback validator is allowed for local development and tests.
+	t.Setenv("MAAS_VALIDATE_ALLOW_HTTP", "")
+	t.Setenv("MAAS_VALIDATE_URL", "http://127.0.0.1:8080/internal/v1/api-keys/validate")
+	cfg = Load()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("loopback validator must be allowed: %v", err)
+	}
+
+	// Explicitly disabling M2M auth remains possible for local development.
+	t.Setenv("M2M_AUTH_REQUIRED", "false")
+	cfg = Load()
+	if cfg.M2MAuthRequired {
+		t.Fatal("explicit M2M_AUTH_REQUIRED=false must be honoured")
 	}
 }

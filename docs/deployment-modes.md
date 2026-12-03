@@ -16,13 +16,13 @@ accepts `cluster` or `standalone`.
 
 ## MaaS API TLS
 
-Cluster mode retains the legacy MaaS transport defaults: TLS certificate
-verification is skipped, redirects are followed, and an over-large key list is
-truncated rather than rejected. Standalone mode verifies TLS with system roots,
-does not follow redirects, and rejects a truncated key list. For an internal
-CA, mount the CA bundle and set `MAAS_API_CA_FILE`. Set
+Both modes verify the maas-api TLS certificate by default. For an internal CA,
+mount the CA bundle and set `MAAS_API_CA_FILE`. Set
 `MAAS_API_INSECURE_SKIP_VERIFY=true` only for a reviewed self-signed deployment;
-it is mutually exclusive with `MAAS_API_CA_FILE`.
+it is mutually exclusive with `MAAS_API_CA_FILE`, and it is logged at startup.
+Standalone mode also rejects a truncated key list. The dashboard login validator
+defaults to `https`; a plaintext validator is refused unless the host is
+loopback or `MAAS_VALIDATE_ALLOW_HTTP=true` is set (local development only).
 
 ## Standalone-only changes
 

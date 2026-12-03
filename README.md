@@ -41,8 +41,13 @@ docker compose up
 ### Kubernetes
 
 ```bash
+# Create the gateway bearer Secret first (see docs/security-hardening.md);
+# the service fails closed without it.
 kubectl apply -f deploy/
 ```
+
+`deploy/examples/` is not applied by that command; it holds templates that
+must never create a usable credential on their own.
 
 ### Environment Variables
 
@@ -68,8 +73,12 @@ kubectl apply -f deploy/
 | `QOS_KEY_ALIAS_PREMIUM` | No | `premium` | Gateway key-ring alias for the premium class. |
 | `QOS_KEY_ALIAS_MAIN` | No | `main` | Gateway key-ring alias for the main class. |
 | `QOS_KEY_ALIAS_RATELIMIT` | No | `main` | Gateway key-ring alias for the ratelimit class. |
-| `M2M_AUTH_REQUIRED` | No | `false` | Require a bearer token on gateway-to-metering endpoints. Enable only with matching gateway header injection. |
-| `M2M_SHARED_SECRET` | No | — | Runtime secret compared against the M2M bearer token; never commit it. Required when `M2M_AUTH_REQUIRED=true`. |
+| `M2M_AUTH_REQUIRED` | No | `true` | Require a bearer token on gateway-to-metering endpoints. The gateway must send `M2M_SHARED_SECRET`. Set `false` only for local development. |
+| `M2M_SHARED_SECRET` | Yes (when M2M auth is on) | — | Runtime secret compared against the M2M bearer token; never commit it. Startup fails if M2M auth is on (the default) and the secret is empty. |
+| `MAAS_VALIDATE_URL` | No | `https://maas-api:8080/internal/v1/api-keys/validate` | API-key validator used by dashboard login. Plaintext is refused except for loopback or `MAAS_VALIDATE_ALLOW_HTTP=true`. |
+| `MAAS_VALIDATE_ALLOW_HTTP` | No | `false` | Development escape hatch for a plaintext login validator. It sends user API keys in clear text; never enable in production. |
+| `MAAS_API_CA_FILE` | No | — | CA bundle for the maas-api client and login validator. In-cluster self-signed endpoints should set this instead of disabling verification. |
+| `MAAS_API_INSECURE_SKIP_VERIFY` | No | `false` | Explicitly disable maas-api TLS verification (logged at startup). Prefer `MAAS_API_CA_FILE`. |
 | `DASHBOARD_USE_ROLLUPS` | No | `false` | Serve aggregate dashboard panels from `usage_hourly` after backfill and parity are green. The raw path remains the rollback switch. |
 | `LIVE_ROLLUPS_ENABLED` | No | follows `DASHBOARD_USE_ROLLUPS` | Maintain `usage_hourly` synchronously during ingestion. With raw reads and the default `false`, this avoids the hour-wide advisory lock. Explicit `false` with rollup reads makes dashboard data eventually consistent. |
 | `ROLLUP_REFRESH_SECONDS` | No | `300` | Maintenance interval for recent-hour rebuilds and standing parity checks. Monitor `/api/v1/admin/rollups` for refresh lag when live writes are disabled. |

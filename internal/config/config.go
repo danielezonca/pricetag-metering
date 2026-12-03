@@ -191,6 +191,12 @@ type Config struct {
 	M2MAuthRequired bool
 	M2MSharedSecret string
 
+	// MaaSValidateURL is the maas-api API-key validation endpoint used by the
+	// dashboard login. MaaSValidateAllowHTTP is a development escape hatch for
+	// an explicitly plaintext endpoint; production must use https.
+	MaaSValidateURL       string
+	MaaSValidateAllowHTTP bool
+
 	// Endpoint-specific credentials protect the partner APIs even when a
 	// request reaches the Service directly. Empty values fail closed with 503.
 	UsageReportAPISecret    string
@@ -500,7 +506,10 @@ func Load() Config {
 	}
 
 	deploymentMode := parseDeploymentModeOrRaw(os.Getenv("DEPLOYMENT_MODE"))
-	maasInsecureSkipVerify := deploymentMode == DeploymentModeCluster
+	// Verify the maas-api server by default in every mode. A self-signed
+	// in-cluster endpoint must supply MAAS_API_CA_FILE, or an operator must
+	// explicitly opt into MAAS_API_INSECURE_SKIP_VERIFY=true (logged at boot).
+	maasInsecureSkipVerify := false
 	maasCAFile := os.Getenv("MAAS_API_CA_FILE")
 	if raw := os.Getenv("MAAS_API_INSECURE_SKIP_VERIFY"); strings.TrimSpace(raw) != "" {
 		maasInsecureSkipVerify = envBool("MAAS_API_INSECURE_SKIP_VERIFY", false)
@@ -549,18 +558,23 @@ func Load() Config {
 		DefaultGroup:              envDefault("DEFAULT_GROUP", "default"),
 		MonthSpendEnabled:         envBool("MONTH_SPEND_ENABLED", false),
 		MonthSpendWrites:          envBool("MONTH_SPEND_WRITE_ENABLED", false),
-		M2MAuthRequired:           envBool("M2M_AUTH_REQUIRED", false),
-		M2MSharedSecret:           os.Getenv("M2M_SHARED_SECRET"),
-		UsageReportAPISecret:      os.Getenv("USAGE_REPORT_API_SECRET"),
-		ModelPolicyAPISecret:      os.Getenv("MODEL_POLICY_API_SECRET"),
-		UserManagementAPISecret:   os.Getenv("USER_MANAGEMENT_API_SECRET"),
-		ModelCatalogAPISecret:     os.Getenv("MODEL_CATALOG_API_SECRET"),
-		UsageReportAPISecrets:     envSecrets("USAGE_REPORT_API_SECRET", "USAGE_REPORT_API_SECRET_AIR", "USAGE_REPORT_API_SECRET_AIBT"),
-		ModelPolicyAPISecrets:     envSecrets("MODEL_POLICY_API_SECRET", "MODEL_POLICY_API_SECRET_AIBT"),
-		ModelCatalogAPISecrets:    envSecrets("MODEL_CATALOG_API_SECRET", "MODEL_CATALOG_API_SECRET_AIBT"),
-		PartnerUserKeyGroup:       os.Getenv("PARTNER_USER_KEY_GROUP"),
-		OrgInviteTTLHours:         envInt("ORG_INVITE_TTL_HOURS", 72),
-		KeyRotationOverlapDays:    envInt("KEY_ROTATION_OVERLAP_DAYS", 7),
+		// Fail closed: the gateway-to-metering endpoints expose per-user
+		// financial data and accept billing events, so authentication is on
+		// unless a deployment explicitly opts out for local development.
+		M2MAuthRequired:         envBool("M2M_AUTH_REQUIRED", true),
+		M2MSharedSecret:         os.Getenv("M2M_SHARED_SECRET"),
+		MaaSValidateURL:         envDefault("MAAS_VALIDATE_URL", "https://maas-api:8080/internal/v1/api-keys/validate"),
+		MaaSValidateAllowHTTP:   envBool("MAAS_VALIDATE_ALLOW_HTTP", false),
+		UsageReportAPISecret:    os.Getenv("USAGE_REPORT_API_SECRET"),
+		ModelPolicyAPISecret:    os.Getenv("MODEL_POLICY_API_SECRET"),
+		UserManagementAPISecret: os.Getenv("USER_MANAGEMENT_API_SECRET"),
+		ModelCatalogAPISecret:   os.Getenv("MODEL_CATALOG_API_SECRET"),
+		UsageReportAPISecrets:   envSecrets("USAGE_REPORT_API_SECRET", "USAGE_REPORT_API_SECRET_AIR", "USAGE_REPORT_API_SECRET_AIBT"),
+		ModelPolicyAPISecrets:   envSecrets("MODEL_POLICY_API_SECRET", "MODEL_POLICY_API_SECRET_AIBT"),
+		ModelCatalogAPISecrets:  envSecrets("MODEL_CATALOG_API_SECRET", "MODEL_CATALOG_API_SECRET_AIBT"),
+		PartnerUserKeyGroup:     os.Getenv("PARTNER_USER_KEY_GROUP"),
+		OrgInviteTTLHours:       envInt("ORG_INVITE_TTL_HOURS", 72),
+		KeyRotationOverlapDays:  envInt("KEY_ROTATION_OVERLAP_DAYS", 7),
 		// Off by default (PR #19 review): shipping the build must not be
 		// the same event as turning caching on. Enable per deployment with
 		// DASHBOARD_CACHE_ENABLED=true and watch /api/v1/admin/cache-stats
@@ -666,6 +680,9 @@ func (c Config) Validate() error {
 	}
 	if c.MaaSAPITLS.InsecureSkipVerify && c.MaaSAPITLS.CAFile != "" {
 		return fmt.Errorf("MAAS_API_CA_FILE and MAAS_API_INSECURE_SKIP_VERIFY are mutually exclusive")
+	}
+	if err := ValidateMaaSValidateURL(c.MaaSValidateURL, c.MaaSValidateAllowHTTP); err != nil {
+		return err
 	}
 	// Fail startup on an unreadable CA bundle: the clients that consume it
 	// would otherwise boot with diverging TLS behavior (the key client exits,
@@ -903,4 +920,36 @@ func parseEnvFloat(key string) (float64, bool) {
 		return 0, false
 	}
 	return v, true
+}
+
+// ValidateMaaSValidateURL refuses a plaintext login validator except for an
+// explicit development opt-in or a loopback endpoint. The submitted body is
+// the user's API key, so a cleartext URL is a credential-disclosure path.
+func ValidateMaaSValidateURL(raw string, allowHTTP bool) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return fmt.Errorf("MAAS_VALIDATE_URL must not be empty")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("MAAS_VALIDATE_URL is not a valid URL: %w", err)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("MAAS_VALIDATE_URL must include a host")
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	if u.Scheme == "http" && (allowHTTP || isLoopbackHost(u.Hostname())) {
+		return nil
+	}
+	return fmt.Errorf("MAAS_VALIDATE_URL must use https (set MAAS_VALIDATE_ALLOW_HTTP=true only for local development)")
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.IsLoopback()
 }

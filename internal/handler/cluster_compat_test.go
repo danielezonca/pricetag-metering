@@ -14,8 +14,14 @@ func TestClusterLoginAndJSONCompatibility(t *testing.T) {
 	if got := auth.loginDestination(httptest.NewRequest(http.MethodGet, "/", nil), "alice"); got != "/dashboard" {
 		t.Fatalf("cluster login destination = %q, want /dashboard", got)
 	}
+	if auth.validatorClient.CheckRedirect == nil {
+		t.Fatal("login validator must pin redirects")
+	}
+	if err := auth.validatorClient.CheckRedirect(httptest.NewRequest(http.MethodGet, "/", nil), nil); err != http.ErrUseLastResponse {
+		t.Fatal("login validator must not follow redirects (the body is the API key)")
+	}
 	if auth.httpClient.CheckRedirect != nil {
-		t.Fatal("cluster login client must retain the legacy redirect policy")
+		t.Fatal("OIDC client must keep the default redirect policy")
 	}
 
 	request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"name":"alice"} trailing`))
