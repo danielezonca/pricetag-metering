@@ -96,8 +96,7 @@ class PublishWorkflowTests(unittest.TestCase):
             "GITHUB_REPOSITORY": "redhat-et/pricetag-metering",
             "GITHUB_SERVER_URL": "https://github.com",
             "GITHUB_RUN_ID": "123",
-            "IMAGE": "quay.io/modden/enmaas-metering-service",
-            "ORG_IMAGE": "quay.io/redhat-et/pricetag-metering",
+            "IMAGE": "quay.io/redhat-et/pricetag-metering",
             "EVENT_NAME": "workflow_dispatch",
             "DRY_RUN": "false",
             "PUBLISH_ENABLED": "true",
@@ -105,8 +104,8 @@ class PublishWorkflowTests(unittest.TestCase):
         workflow = yaml.safe_load((ROOT / ".github/workflows/publish.yaml").read_text())
         self.steps = {s.get("name"): s for s in workflow["jobs"]["publish"]["steps"]}
 
-    def ref(self, org, tag="sha-" + "a" * 40):
-        return self.env["ORG_IMAGE" if org else "IMAGE"] + ":" + tag
+    def ref(self, tag="sha-" + "a" * 40):
+        return self.env["IMAGE"] + ":" + tag
 
     def run_step(self, name, state=None):
         if state is not None:
@@ -118,36 +117,29 @@ class PublishWorkflowTests(unittest.TestCase):
         )
 
     def test_existing_sha_must_match_fresh_build(self):
-        for state in [
-            {self.ref(False): OTHER_MANIFEST},
-            {self.ref(True): OTHER_MANIFEST},
-            {self.ref(False): OTHER_MANIFEST, self.ref(True): OTHER_MANIFEST},
-        ]:
-            with self.subTest(state=state):
-                result = self.run_step("Check immutable tags", state)
-                self.assertNotEqual(result.returncode, 0, result.stdout)
+        result = self.run_step("Check immutable tags", {self.ref(): OTHER_MANIFEST})
+        self.assertNotEqual(result.returncode, 0, result.stdout)
 
     def test_missing_and_matching_sha_tags_are_safe_to_resume(self):
-        for state in [{}, {self.ref(False): MANIFEST}, {self.ref(True): MANIFEST},
-                      {self.ref(False): MANIFEST, self.ref(True): MANIFEST}]:
+        for state in [{}, {self.ref(): MANIFEST}]:
             with self.subTest(state=state):
                 result = self.run_step("Check immutable tags", state)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(self.state.read_text()), state)
 
     def test_registry_authentication_failure_is_not_a_missing_tag(self):
-        result = self.run_step("Check immutable tags", {self.ref(False): {"error": "unauthorized"}})
+        result = self.run_step("Check immutable tags", {self.ref(): {"error": "unauthorized"}})
         self.assertNotEqual(result.returncode, 0)
 
-    def test_both_matching_sha_tags_still_have_to_match_build(self):
+    def test_matching_sha_tag_still_has_to_match_build(self):
         result = self.run_step("Record and verify digests", {
-            self.ref(False): OTHER_MANIFEST, self.ref(True): OTHER_MANIFEST,
+            self.ref(): OTHER_MANIFEST,
         })
         self.assertNotEqual(result.returncode, 0, result.stdout)
 
-    def test_matching_sha_tags_verify(self):
+    def test_matching_sha_tag_verifies(self):
         result = self.run_step("Record and verify digests", {
-            self.ref(False): MANIFEST, self.ref(True): MANIFEST,
+            self.ref(): MANIFEST,
         })
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("digest=" + DIGEST, self.output.read_text())
@@ -175,24 +167,16 @@ class PublishWorkflowTests(unittest.TestCase):
         result = self.run_step("Validate publish request")
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_both_main_tags_are_moved_and_verified(self):
+    def test_main_tag_is_moved_and_verified(self):
         result = self.run_step("Move and verify main tags", {})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         state = json.loads(self.state.read_text())
-        for org in [False, True]:
-            self.assertEqual(state[self.ref(org, "main")], MANIFEST)
+        self.assertEqual(state[self.ref("main")], MANIFEST)
 
-    def test_first_push_failure_does_not_skip_second_or_verification(self):
+    def test_push_failure_does_not_skip_verification(self):
         result = self.run_step("Move and verify main tags", {
-            "fail_push": self.ref(False, "main"), self.ref(False, "main"): OTHER_MANIFEST,
+            "fail_push": self.ref("main"),
         })
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(json.loads(self.state.read_text())[self.ref(True, "main")], MANIFEST)
-        self.assertIn("::error::", result.stdout)
-        self.assertIn(DIGEST, result.stdout)
-
-    def test_second_push_failure_reports_divergence(self):
-        result = self.run_step("Move and verify main tags", {"fail_push": self.ref(True, "main")})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("::error::", result.stdout)
         self.assertIn(DIGEST, result.stdout)
@@ -225,18 +209,17 @@ class PublishWorkflowTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.directory / "metering.vulnerabilities.json").exists())
 
-    def test_attestation_subjects_bind_both_aliases_to_the_build(self):
+    def test_attestation_subject_binds_image_to_the_build(self):
         result = self.run_step("Prepare attestation subjects")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         records = (self.directory / "image-subjects.sha256").read_text().splitlines()
         self.assertEqual(records, [
-            DIGEST.removeprefix("sha256:") + "  quay.io/modden/enmaas-metering-service",
             DIGEST.removeprefix("sha256:") + "  quay.io/redhat-et/pricetag-metering",
         ])
 
     def test_security_and_both_attestations_precede_publication(self):
         names = list(self.steps)
-        first_push = names.index("Push modden full-SHA tag")
+        first_push = names.index("Push full-SHA tag")
         for name in ["Generate SBOM and enforce vulnerability policy", "Sign build provenance", "Sign SBOM"]:
             self.assertIn(name, names)
             self.assertLess(names.index(name), first_push)

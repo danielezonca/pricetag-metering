@@ -1,34 +1,32 @@
 # Image publishing
 
 `.github/workflows/publish.yaml` builds `linux/amd64` images on pushes to
-`main` and supports manual dispatch. It publishes the same image to:
+`main` and supports manual dispatch. It publishes the image to:
 
-- `quay.io/modden/enmaas-metering-service`
 - `quay.io/redhat-et/pricetag-metering`
 
-The redhat-et repository is an additional distribution mirror. This PR does
-not migrate existing deployments. In particular, EnMaaS-opps stage and prod
-continue to use their configured modden repository and pinned digest;
+This workflow does not migrate existing deployments. In particular, EnMaaS-opps
+stage and prod continue to use their configured repository and pinned digest;
 app-sre environments have their own release repository. A deployment switch
 requires a separate PR coordinating `METERING_IMAGE_REPOSITORY`,
 `METERING_IMAGE_DIGEST`, and the destination repository's pull secret.
 
 ## Credentials and registry controls
 
-The workflow uses separate Quay robots with repository-scoped **write** access:
+The workflow uses a Quay robot with repository-scoped **write** access:
 
 | Repository | GitHub Actions secrets |
 | --- | --- |
-| `quay.io/modden/enmaas-metering-service` | `QUAY_USERNAME`, `QUAY_TOKEN` |
 | `quay.io/redhat-et/pricetag-metering` | `QUAY_ORG_USERNAME`, `QUAY_ORG_TOKEN` |
 
-Before enabling publication, a repository administrator must confirm each
-robot's write permission in Quay. Restrict those robots to the corresponding
+Before enabling publication, a repository administrator must confirm the
+robot's write permission in Quay. Restrict that robot to the corresponding
 repository, remove unnecessary writers, and keep credentials in Actions
-secrets. Authentication uses `--password-stdin` and separate Docker credential
-directories; the workflow logs out after every run. Rotate exposed tokens.
+secrets. Authentication uses `--password-stdin` and a dedicated Docker
+credential directory; the workflow logs out after every run. Rotate exposed
+tokens.
 
-Configure Quay tag immutability for `^sha-[0-9a-f]{40}$` in both repositories
+Configure Quay tag immutability for `^sha-[0-9a-f]{40}$` in the repository
 where the registry supports that policy. Leave `main` mutable. Check the
 effective policy before the first release; this workflow cannot configure or
 prove these administrator-controlled settings. See the
@@ -44,7 +42,7 @@ checkout unless the repository variable `QUAY_PUBLISH_ENABLED` is exactly
 `true`. This prevents the first main-push run after merge from publishing before
 registry controls are confirmed. Dry runs remain available while disabled.
 
-A Quay administrator must verify both repositories' actual robot grants,
+A Quay administrator must verify the repository's actual robot grants,
 including team/default/inherited access, and effective immutability policies.
 Confirm the `sha-<40 hex>` policy covers the workflow's SHA tags while `main`
 remains mutable. HTTP 403 from the management API is not evidence that a policy
@@ -74,7 +72,7 @@ checkout or publication.
 **A successful dry run does not prove repository write permission.** A read-only
 robot can authenticate and pass a dry run. Verify the permission in Quay before
 the first real publish. There is no scratch-tag write probe because a dry run
-must not mutate either registry. A dry run can also fail on an existing SHA
+must not mutate the registry. A dry run can also fail on an existing SHA
 digest mismatch; that is an integrity failure to investigate, not proof of bad
 credentials.
 
@@ -90,28 +88,28 @@ dispatches. The OCI version and revision labels identify the full commit SHA.
    scan the same archive. Fail on scanner/database errors or fixable HIGH or
    CRITICAL vulnerabilities before any image push. Unfixed vulnerabilities are
    outside this gate; this is not a claim that the image has no vulnerabilities.
-2. Inspect `sha-<full commit SHA>` in **both** repositories. Every existing tag
+2. Inspect `sha-<full commit SHA>` in the repository. Every existing tag
    must equal the freshly built digest. Missing tags can be published; matching
    tags are left untouched. Any mismatch or registry access error stops the run
-   before publishing anything. Neither registry can nominate a different image
+   before publishing anything. The registry cannot nominate a different image
    merely by already containing the SHA tag.
 3. Use GitHub OIDC and the default workflow token to create Sigstore-signed
    SLSA build provenance and a separate signed SPDX SBOM attestation. Both bind
-   both repository names to the built manifest digest. Signing failures stop
+   the repository name to the built manifest digest. Signing failures stop
    publication. These records are stored with GitHub, not pushed as Quay OCI
    referrers; signing cannot rewrite the image or its digest.
-4. Push only missing SHA tags. Inspect both resulting manifests and require
-   both digests to equal each other **and the built digest**.
-5. Record immutable image references in the Actions run summary. Confirm the
-   GitHub `main` ref still equals the run's commit before moving mutable tags.
-6. Attempt both `main` pushes and then inspect both `main` manifests, even if
-   either push failed. Require both manifests to equal the verified SHA digest.
+4. Push only a missing SHA tag. Inspect the resulting manifest and require
+   its digest to equal the built digest.
+5. Record the immutable image reference in the Actions run summary. Confirm
+   the GitHub `main` ref still equals the run's commit before moving mutable tags.
+6. Attempt the `main` push and then inspect the `main` manifest even if the
+   push failed. Require the manifest to equal the verified SHA digest.
    A push failure, missing manifest, or digest mismatch fails the run and adds
    remediation guidance to its log and summary.
 
-Two registry updates are not atomic. A partial failure can leave `main` tags
-different; the workflow detects that state rather than claiming a successful
-release. Other writers and later runs can change mutable tags after verification.
+Registry updates are not atomic with respect to other writers. The workflow
+detects a diverged state rather than claiming a successful release. Other
+writers and later runs can change mutable tags after verification.
 
 Deployments must set **`METERING_IMAGE_DIGEST` to the digest in the immutable
 image section of the run summary** and use `repository@sha256:...`. **Never
@@ -124,20 +122,18 @@ Keep the currently deployed digest pinned. Do not delete or overwrite a
 `sha-*` tag to make a rerun pass.
 
 - If one SHA push failed, rerun the workflow for the same main commit after
-  restoring registry access. It can fill a missing tag only if the new build
-  matches every existing SHA tag.
+  restoring registry access. It can fill the missing tag only if the new build
+  matches the existing SHA tag.
 - If a rebuilt digest differs, publication fails closed. Floating base tags,
   build timestamps, and toolchain changes can make rebuilds differ; this
   workflow does not promise reproducible builds. Investigate the original run
   and artifacts. Prefer a new reviewed commit for a new build. A deliberately
   recovered artifact must come from independently verified build evidence,
   rather than trusting an arbitrary existing registry tag.
-- If SHA tags disagree, stop and investigate access and image history in both
-  registries. Do not automatically select either repository as authoritative.
-- If only `main` promotion failed, the verified SHA references remain available.
+- If only `main` promotion failed, the verified SHA reference remains available.
   Check the latest GitHub main commit and its successful release first. Rerun
   the latest applicable workflow, or have an operator retag its verified digest
-  in **both** Quay repositories and inspect both manifests afterward. Never
+  in Quay and inspect the manifest afterward. Never
   promote an older run over a newer release. Quay's
   [tag operations guide](https://docs.quay.io/guides/tag-operations.html)
   describes retagging and inspecting tag history.
@@ -169,8 +165,7 @@ for PREDICATE in https://slsa.dev/provenance/v1 https://spdx.dev/Document/v2.3; 
 done
 ```
 
-The same commands support `quay.io/modden/enmaas-metering-service` because both
-aliases are subjects of each attestation. Use GitHub-backed verification (the
+Use GitHub-backed verification (the
 default), rather than `--bundle-from-oci`. Existing historical image digests
 predating this workflow will not acquire attestations automatically. A digest
 match alone establishes neither signing identity nor a vulnerability assessment.
@@ -179,9 +174,9 @@ match alone establishes neither signing identity nor a vulnerability assessment.
 
 Retain all `sha-*` tags while they are deployed, pinned in deployment repos, or
 needed for rollback. This workflow never expires or deletes them. Do not apply
-blanket tag pruning to these repositories. An administrator may remove a tag
+blanket tag pruning to this repository. An administrator may remove a tag
 only after confirming it has no deployment, rollback, or investigation
-references in either distribution repository; immutable-tag removal requires
+references; immutable-tag removal requires
 the registry's administrative process. Unreferenced layers follow Quay's
 configured garbage-collection policy. There is no automated cleanup policy in
 this PR.
@@ -221,12 +216,12 @@ for activation, not a completed setting change claimed by this PR.
 | Pin `METERING_IMAGE_DIGEST`; never deploy `:main` | Required in the guide and immutable-image run summary. |
 | Untrusted reuse of a pre-existing SHA image | Every existing SHA digest must match the fresh build; mismatches fail before writes. |
 | Restrict robot writes and enable SHA immutability | Administrator verification still required; publishing defaults off until `QUAY_PUBLISH_ENABLED=true` confirms it. |
-| Verify both `:main` tags after moving them | Both pushes and manifest inspections run; failures report the expected digest and recovery procedure. |
+| Verify the `:main` tag after moving it | The push and manifest inspection run; failures report the expected digest and recovery procedure. |
 | Dry run cannot prove write permission | Explicitly documented in guide, dry-run summary, and PR description; no mutating write probe. |
 | Non-main publishing dispatch exits green | Explicit failure before checkout; non-main dry runs remain allowed. |
-| Coordinate EnMaaS-opps migration or declare mirror-only | Additional mirror only; existing deployment pins remain supported. Repository/digest/pull-secret migration requires its own deployment PR. |
+| Coordinate EnMaaS-opps migration or declare destination | Publishing targets the redhat-et repository only; existing deployment pins remain supported. Repository/digest/pull-secret migration requires its own deployment PR. |
 | SBOM | SPDX JSON inventories the exact loaded image before publication. |
-| Provenance and signing | Separate Sigstore-signed GitHub provenance and SBOM attestations bind both image aliases to the built digest before any image push. |
+| Provenance and signing | Separate Sigstore-signed GitHub provenance and SBOM attestations bind the image to the built digest before any image push. |
 | Vulnerability scan gate | Fixable HIGH/CRITICAL OS/library findings and scanner errors fail publication; real scan evidence exercises the policy. |
 | Pin base images | Compatible Go/UBI multiarch index digests and a local-only compiler; security dependencies updated to pass the gate. |
 | Define retention/cleanup | Retain SHA tags while referenced/deployed/needed for rollback; reviewed manual cleanup only. Security evidence artifacts retained 90 days. |

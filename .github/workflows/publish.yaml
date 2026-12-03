@@ -26,8 +26,7 @@ jobs:
       id-token: write
       attestations: write
     env:
-      IMAGE: quay.io/modden/enmaas-metering-service
-      ORG_IMAGE: quay.io/redhat-et/pricetag-metering
+      IMAGE: quay.io/redhat-et/pricetag-metering
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
     services:
       postgres:
@@ -85,13 +84,11 @@ jobs:
 
       - name: Check publish credentials
         env:
-          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
-          QUAY_TOKEN: ${{ secrets.QUAY_TOKEN }}
           QUAY_ORG_USERNAME: ${{ secrets.QUAY_ORG_USERNAME }}
           QUAY_ORG_TOKEN: ${{ secrets.QUAY_ORG_TOKEN }}
         shell: bash
         run: |
-          for secret in QUAY_USERNAME QUAY_TOKEN QUAY_ORG_USERNAME QUAY_ORG_TOKEN; do
+          for secret in QUAY_ORG_USERNAME QUAY_ORG_TOKEN; do
             if [ -z "${!secret}" ]; then
               echo "::error::${secret} is not set; nothing has been published"
               exit 1
@@ -109,8 +106,6 @@ jobs:
             --metadata-file "$RUNNER_TEMP/image-metadata.json" \
             -t "$IMAGE:main" \
             -t "$IMAGE:sha-$GITHUB_SHA" \
-            -t "$ORG_IMAGE:main" \
-            -t "$ORG_IMAGE:sha-$GITHUB_SHA" \
             -f Dockerfile .
           digest="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/image-metadata.json")"
           if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
@@ -135,22 +130,13 @@ jobs:
             --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --ignorefile /dev/null \
             --exit-code 1 --format json --output "$RUNNER_TEMP/metering.vulnerabilities.json"
 
-      - name: Log in to modden Quay
-        env:
-          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
-          QUAY_TOKEN: ${{ secrets.QUAY_TOKEN }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/docker-modden"
-          printf '%s' "$QUAY_TOKEN" | docker --config "$RUNNER_TEMP/docker-modden" login quay.io \
-            -u "$QUAY_USERNAME" --password-stdin
-
-      - name: Log in to redhat-et Quay
+      - name: Log in to Quay
         env:
           QUAY_ORG_USERNAME: ${{ secrets.QUAY_ORG_USERNAME }}
           QUAY_ORG_TOKEN: ${{ secrets.QUAY_ORG_TOKEN }}
         run: |
-          mkdir -p "$RUNNER_TEMP/docker-org"
-          printf '%s' "$QUAY_ORG_TOKEN" | docker --config "$RUNNER_TEMP/docker-org" login quay.io \
+          mkdir -p "$RUNNER_TEMP/docker-quay"
+          printf '%s' "$QUAY_ORG_TOKEN" | docker --config "$RUNNER_TEMP/docker-quay" login quay.io \
             -u "$QUAY_ORG_USERNAME" --password-stdin
 
       - name: Check immutable tags
@@ -181,14 +167,13 @@ jobs:
               exit 1
             fi
           }
-          check_tag modden "$RUNNER_TEMP/docker-modden" "$IMAGE"
-          check_tag org "$RUNNER_TEMP/docker-org" "$ORG_IMAGE"
+          check_tag sha "$RUNNER_TEMP/docker-quay" "$IMAGE"
 
       - name: Prepare attestation subjects
         env:
           BUILT_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          printf '%s  %s\n' "${BUILT_DIGEST#sha256:}" "$IMAGE" "${BUILT_DIGEST#sha256:}" "$ORG_IMAGE" > "$RUNNER_TEMP/image-subjects.sha256"
+          printf '%s  %s\n' "${BUILT_DIGEST#sha256:}" "$IMAGE" > "$RUNNER_TEMP/image-subjects.sha256"
 
       - name: Sign build provenance
         id: provenance
@@ -222,13 +207,9 @@ jobs:
             cp "$SBOM_BUNDLE" "$RUNNER_TEMP/sbom.sigstore.json"
           fi
 
-      - name: Push modden full-SHA tag
-        if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs['dry-run'] == false) && steps.immutable.outputs.modden_exists != 'true'
-        run: docker --config "$RUNNER_TEMP/docker-modden" push "$IMAGE:sha-$GITHUB_SHA"
-
-      - name: Push redhat-et full-SHA tag
-        if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs['dry-run'] == false) && steps.immutable.outputs.org_exists != 'true'
-        run: docker --config "$RUNNER_TEMP/docker-org" push "$ORG_IMAGE:sha-$GITHUB_SHA"
+      - name: Push full-SHA tag
+        if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs['dry-run'] == false) && steps.immutable.outputs.sha_exists != 'true'
+        run: docker --config "$RUNNER_TEMP/docker-quay" push "$IMAGE:sha-$GITHUB_SHA"
 
       - name: Record and verify digests
         if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs['dry-run'] == false)
@@ -236,30 +217,16 @@ jobs:
         env:
           BUILT_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          modden_raw="$(DOCKER_CONFIG="$RUNNER_TEMP/docker-modden" docker buildx imagetools inspect \
+          image_raw="$(DOCKER_CONFIG="$RUNNER_TEMP/docker-quay" docker buildx imagetools inspect \
             --raw "$IMAGE:sha-$GITHUB_SHA")" || {
             echo "::error::manifest inspection failed for $IMAGE:sha-$GITHUB_SHA"
             exit 1
           }
-          org_raw="$(DOCKER_CONFIG="$RUNNER_TEMP/docker-org" docker buildx imagetools inspect \
-            --raw "$ORG_IMAGE:sha-$GITHUB_SHA")" || {
-            echo "::error::manifest inspection failed for $ORG_IMAGE:sha-$GITHUB_SHA"
-            exit 1
-          }
-          [ -n "$modden_raw" ] || {
+          [ -n "$image_raw" ] || {
             echo "::error::empty manifest for $IMAGE:sha-$GITHUB_SHA"
             exit 1
           }
-          [ -n "$org_raw" ] || {
-            echo "::error::empty manifest for $ORG_IMAGE:sha-$GITHUB_SHA"
-            exit 1
-          }
-          digest="sha256:$(printf '%s' "$modden_raw" | sha256sum | cut -d ' ' -f1)"
-          org_digest="sha256:$(printf '%s' "$org_raw" | sha256sum | cut -d ' ' -f1)"
-          if [ "$digest" != "$org_digest" ]; then
-            echo "::error::digest mismatch: $IMAGE is $digest but $ORG_IMAGE is $org_digest"
-            exit 1
-          fi
+          digest="sha256:$(printf '%s' "$image_raw" | sha256sum | cut -d' ' -f1)"
           if [ "$digest" != "$BUILT_DIGEST" ]; then
             echo "::error::published SHA digest $digest differs from built digest $BUILT_DIGEST; refusing to move main"
             exit 1
@@ -268,10 +235,7 @@ jobs:
           {
             echo "### Verified immutable pricetag-metering image"
             echo ""
-            echo "Both registries carry the same digest:"
-            echo ""
             echo "- \`$IMAGE@$digest\`"
-            echo "- \`$ORG_IMAGE@$digest\`"
             echo ""
             echo "Set \`METERING_IMAGE_DIGEST=$digest\`; never deploy \`:main\`."
             echo ""
@@ -297,8 +261,7 @@ jobs:
           VERIFIED_DIGEST: ${{ steps.digest.outputs.digest }}
         run: |
           failed=0
-          docker --config "$RUNNER_TEMP/docker-modden" push "$IMAGE:main" || failed=1
-          docker --config "$RUNNER_TEMP/docker-org" push "$ORG_IMAGE:main" || failed=1
+          docker --config "$RUNNER_TEMP/docker-quay" push "$IMAGE:main" || failed=1
           verify_main() {
             local config="$1" image="$2" raw digest
             if ! raw="$(DOCKER_CONFIG="$config" docker buildx imagetools inspect --raw "$image:main")"; then
@@ -312,15 +275,14 @@ jobs:
               failed=1
             fi
           }
-          verify_main "$RUNNER_TEMP/docker-modden" "$IMAGE"
-          verify_main "$RUNNER_TEMP/docker-org" "$ORG_IMAGE"
+          verify_main "$RUNNER_TEMP/docker-quay" "$IMAGE"
           if [ "$failed" -ne 0 ]; then
-            message="Main tag promotion failed or diverged. Keep deployments pinned to $VERIFIED_DIGEST; never deploy :main. Follow docs/operations/image-publishing.md to reconcile both main tags from the verified digest after checking the current main commit."
+            message="Main tag promotion failed or diverged. Keep deployments pinned to $VERIFIED_DIGEST; never deploy :main. Follow docs/operations/image-publishing.md to reconcile the main tag from the verified digest after checking the current main commit."
             echo "::error::$message"
             printf '\n### Main tag promotion requires operator attention\n\n%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          printf '\nBoth main tags verified at %s. Deploy the digest, never :main.\n' "$VERIFIED_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          printf '\nThe main tag was verified at %s. Deploy the digest, never :main.\n' "$VERIFIED_DIGEST" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Record dry-run outcome
         if: github.event_name == 'workflow_dispatch' && inputs['dry-run'] == true
@@ -328,8 +290,8 @@ jobs:
           {
             echo "### Publish dry run"
             echo ""
-            echo "Checked all four publish credentials, ran tests, built and scanned"
-            echo "the image, generated its SBOM, and logged in to both registries. Nothing was"
+            echo "Checked the publish credentials, ran tests, built and scanned"
+            echo "the image, generated its SBOM, and logged in to the registry. Nothing was"
             echo "published. Authentication was checked; repository write permission"
             echo "was not tested. Read-only robot credentials can pass this dry run."
           } >> "$GITHUB_STEP_SUMMARY"
@@ -348,8 +310,7 @@ jobs:
             ${{ runner.temp }}/provenance.sigstore.json
             ${{ runner.temp }}/sbom.sigstore.json
 
-      - name: Log out of both Quay sessions
+      - name: Log out of the Quay session
         if: always()
         run: |
-          docker --config "$RUNNER_TEMP/docker-modden" logout quay.io || true
-          docker --config "$RUNNER_TEMP/docker-org" logout quay.io || true
+          docker --config "$RUNNER_TEMP/docker-quay" logout quay.io || true
