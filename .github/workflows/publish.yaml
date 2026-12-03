@@ -23,6 +23,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      id-token: write
+      attestations: write
     env:
       IMAGE: quay.io/modden/enmaas-metering-service
       ORG_IMAGE: quay.io/redhat-et/pricetag-metering
@@ -46,9 +48,14 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           DRY_RUN: ${{ inputs['dry-run'] }}
+          PUBLISH_ENABLED: ${{ vars.QUAY_PUBLISH_ENABLED }}
         run: |
           if [ "$EVENT_NAME" = workflow_dispatch ] && [ "$DRY_RUN" != true ] && [ "$GITHUB_REF" != refs/heads/main ]; then
             echo "::error::publishing requires refs/heads/main; select main or enable dry-run"
+            exit 1
+          fi
+          if { [ "$EVENT_NAME" != workflow_dispatch ] || [ "$DRY_RUN" != true ]; } && [ "$PUBLISH_ENABLED" != true ]; then
+            echo "::error::publication is disabled until a Quay administrator verifies repository-scoped robots and SHA-tag immutability, then sets QUAY_PUBLISH_ENABLED=true"
             exit 1
           fi
 
@@ -112,6 +119,22 @@ jobs:
           fi
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
+      - name: Set up pinned vulnerability scanner
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567
+        with:
+          version: v0.77.0
+          cache: false
+
+      - name: Generate SBOM and enforce vulnerability policy
+        id: security
+        run: |
+          docker save --output "$RUNNER_TEMP/metering-image.tar" "$IMAGE:sha-$GITHUB_SHA"
+          trivy image --input "$RUNNER_TEMP/metering-image.tar" \
+            --format spdx-json --output "$RUNNER_TEMP/metering.sbom.spdx.json"
+          trivy image --input "$RUNNER_TEMP/metering-image.tar" \
+            --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --ignorefile /dev/null \
+            --exit-code 1 --format json --output "$RUNNER_TEMP/metering.vulnerabilities.json"
+
       - name: Log in to modden Quay
         env:
           QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
@@ -160,6 +183,44 @@ jobs:
           }
           check_tag modden "$RUNNER_TEMP/docker-modden" "$IMAGE"
           check_tag org "$RUNNER_TEMP/docker-org" "$ORG_IMAGE"
+
+      - name: Prepare attestation subjects
+        env:
+          BUILT_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          printf '%s  %s\n' "${BUILT_DIGEST#sha256:}" "$IMAGE" "${BUILT_DIGEST#sha256:}" "$ORG_IMAGE" > "$RUNNER_TEMP/image-subjects.sha256"
+
+      - name: Sign build provenance
+        id: provenance
+        if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs['dry-run'] == false)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-checksums: ${{ runner.temp }}/image-subjects.sha256
+          push-to-registry: false
+          create-storage-record: false
+
+      - name: Sign SBOM
+        id: sbom-attestation
+        if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs['dry-run'] == false)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-checksums: ${{ runner.temp }}/image-subjects.sha256
+          sbom-path: ${{ runner.temp }}/metering.sbom.spdx.json
+          push-to-registry: false
+          create-storage-record: false
+
+      - name: Collect signed release evidence
+        if: always() && (steps.provenance.outcome == 'success' || steps.sbom-attestation.outcome == 'success')
+        env:
+          PROVENANCE_BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+          SBOM_BUNDLE: ${{ steps.sbom-attestation.outputs.bundle-path }}
+        run: |
+          if [ -f "$PROVENANCE_BUNDLE" ]; then
+            cp "$PROVENANCE_BUNDLE" "$RUNNER_TEMP/provenance.sigstore.json"
+          fi
+          if [ -f "$SBOM_BUNDLE" ]; then
+            cp "$SBOM_BUNDLE" "$RUNNER_TEMP/sbom.sigstore.json"
+          fi
 
       - name: Push modden full-SHA tag
         if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs['dry-run'] == false) && steps.immutable.outputs.modden_exists != 'true'
@@ -267,11 +328,25 @@ jobs:
           {
             echo "### Publish dry run"
             echo ""
-            echo "Checked all four publish credentials, ran the tests and the"
-            echo "image build, and logged in to both registries. Nothing was"
+            echo "Checked all four publish credentials, ran tests, built and scanned"
+            echo "the image, generated its SBOM, and logged in to both registries. Nothing was"
             echo "published. Authentication was checked; repository write permission"
             echo "was not tested. Read-only robot credentials can pass this dry run."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain release security evidence
+        if: always() && steps.security.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: metering-security-${{ github.sha }}-${{ github.run_attempt }}
+          retention-days: 90
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/metering.sbom.spdx.json
+            ${{ runner.temp }}/metering.vulnerabilities.json
+            ${{ runner.temp }}/image-subjects.sha256
+            ${{ runner.temp }}/provenance.sigstore.json
+            ${{ runner.temp }}/sbom.sigstore.json
 
       - name: Log out of both Quay sessions
         if: always()

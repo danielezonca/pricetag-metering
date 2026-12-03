@@ -38,8 +38,31 @@ elif args[:1] == ['push']:
         sys.exit(1)
     state[ref] = state.get('push_manifest', os.environ['BUILT_MANIFEST'])
     path.write_text(json.dumps(state))
+elif args[:1] == ['save']:
+    Path(args[args.index('--output') + 1]).write_text(os.environ['BUILT_MANIFEST'])
 else:
     raise SystemExit('unexpected docker invocation: ' + repr(args))
+'''
+
+TRIVY = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+assert args[0] == 'image', args
+source = Path(args[args.index('--input') + 1])
+assert source.read_text() == os.environ['BUILT_MANIFEST']
+output = Path(args[args.index('--output') + 1])
+if args[args.index('--format') + 1] == 'spdx-json':
+    if os.environ.get('SBOM_FAILURE'):
+        sys.exit(2)
+    output.write_text(json.dumps({'spdxVersion': 'SPDX-2.3', 'packages': []}))
+else:
+    assert args[args.index('--severity') + 1] == 'HIGH,CRITICAL', args
+    assert args[args.index('--scanners') + 1] == 'vuln', args
+    assert args[args.index('--exit-code') + 1] == '1', args
+    assert '--ignore-unfixed' in args, args
+    output.write_text(json.dumps({'Results': []}))
+    sys.exit(int(os.environ.get('SCAN_EXIT', '0')))
 '''
 
 
@@ -53,6 +76,9 @@ class PublishWorkflowTests(unittest.TestCase):
         docker = self.directory / "docker"
         docker.write_text(DOCKER)
         docker.chmod(0o755)
+        trivy = self.directory / "trivy"
+        trivy.write_text(TRIVY)
+        trivy.chmod(0o755)
         self.output = self.directory / "output"
         self.summary = self.directory / "summary"
         self.env = {
@@ -74,6 +100,7 @@ class PublishWorkflowTests(unittest.TestCase):
             "ORG_IMAGE": "quay.io/redhat-et/pricetag-metering",
             "EVENT_NAME": "workflow_dispatch",
             "DRY_RUN": "false",
+            "PUBLISH_ENABLED": "true",
         }
         workflow = yaml.safe_load((ROOT / ".github/workflows/publish.yaml").read_text())
         self.steps = {s.get("name"): s for s in workflow["jobs"]["publish"]["steps"]}
@@ -135,6 +162,19 @@ class PublishWorkflowTests(unittest.TestCase):
         result = self.run_step("Validate publish request")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_publication_requires_explicit_registry_policy_confirmation(self):
+        for event in ["push", "workflow_dispatch"]:
+            with self.subTest(event=event):
+                self.env.update(EVENT_NAME=event, PUBLISH_ENABLED="")
+                result = self.run_step("Validate publish request")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("QUAY_PUBLISH_ENABLED", result.stdout)
+
+    def test_dry_run_remains_available_before_registry_activation(self):
+        self.env.update(PUBLISH_ENABLED="", DRY_RUN="true")
+        result = self.run_step("Validate publish request")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_both_main_tags_are_moved_and_verified(self):
         result = self.run_step("Move and verify main tags", {})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -160,6 +200,58 @@ class PublishWorkflowTests(unittest.TestCase):
     def test_registry_manifest_rewrite_fails_final_verification(self):
         result = self.run_step("Move and verify main tags", {"push_manifest": OTHER_MANIFEST})
         self.assertNotEqual(result.returncode, 0)
+
+    def test_clean_image_produces_sbom_and_scan_report(self):
+        result = self.run_step("Generate SBOM and enforce vulnerability policy")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads((self.directory / "metering.sbom.spdx.json").read_text())["spdxVersion"], "SPDX-2.3")
+        self.assertTrue((self.directory / "metering.vulnerabilities.json").is_file())
+
+    def test_vulnerable_image_fails_the_security_gate(self):
+        self.env["SCAN_EXIT"] = "1"
+        result = self.run_step("Generate SBOM and enforce vulnerability policy")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue((self.directory / "metering.vulnerabilities.json").is_file())
+        self.assertEqual(json.loads(self.state.read_text()), {})
+
+    def test_scanner_error_is_not_treated_as_a_clean_image(self):
+        self.env["SCAN_EXIT"] = "2"
+        result = self.run_step("Generate SBOM and enforce vulnerability policy")
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_sbom_failure_stops_the_security_gate(self):
+        self.env["SBOM_FAILURE"] = "1"
+        result = self.run_step("Generate SBOM and enforce vulnerability policy")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.directory / "metering.vulnerabilities.json").exists())
+
+    def test_attestation_subjects_bind_both_aliases_to_the_build(self):
+        result = self.run_step("Prepare attestation subjects")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        records = (self.directory / "image-subjects.sha256").read_text().splitlines()
+        self.assertEqual(records, [
+            DIGEST.removeprefix("sha256:") + "  quay.io/modden/enmaas-metering-service",
+            DIGEST.removeprefix("sha256:") + "  quay.io/redhat-et/pricetag-metering",
+        ])
+
+    def test_security_and_both_attestations_precede_publication(self):
+        names = list(self.steps)
+        first_push = names.index("Push modden full-SHA tag")
+        for name in ["Generate SBOM and enforce vulnerability policy", "Sign build provenance", "Sign SBOM"]:
+            self.assertIn(name, names)
+            self.assertLess(names.index(name), first_push)
+        for name in ["Sign build provenance", "Sign SBOM"]:
+            self.assertEqual(self.steps[name]["with"]["subject-checksums"], "${{ runner.temp }}/image-subjects.sha256")
+            self.assertEqual(self.steps[name]["with"]["push-to-registry"], False)
+
+    def test_partial_signing_failure_keeps_available_bundle(self):
+        bundle = self.directory / "completed-provenance.json"
+        bundle.write_text('{"signed":true}')
+        self.env.update(PROVENANCE_BUNDLE=str(bundle), SBOM_BUNDLE=str(self.directory / "failed-sbom-output.json"))
+        result = self.run_step("Collect signed release evidence")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.directory / "provenance.sigstore.json").read_text(), '{"signed":true}')
+        self.assertFalse((self.directory / "sbom.sigstore.json").exists())
 
 
 if __name__ == "__main__":
