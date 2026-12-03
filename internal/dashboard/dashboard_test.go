@@ -543,7 +543,10 @@ func TestAPIKeysAvailableToEveryUser(t *testing.T) {
 	}
 	for _, want := range []string{
 		`<button class="tab" id="tab-keys" data-tab="keys">API keys</button>`,
-		"state.tab = tab === 'keys' ? 'keys' : 'usage';",
+		"state.tab = tab === 'keys' && state.keysAllowed ? 'keys' : 'usage';",
+		`id="reauth-banner"`,
+		"/oauth/login?reauth=1",
+		"d.ssoEnabled",
 	} {
 		if !bytes.Contains(data, []byte(want)) {
 			t.Errorf("account.html is missing self-service API key markup %q", want)

@@ -30,6 +30,9 @@ services:
     environment:
       DATABASE_URL: postgres://metering:metering-dev@postgres:5432/metering?sslmode=disable
       MAAS_VALIDATE_URL: http://maas-api:8081/internal/v1/api-keys/validate
+      # Local only: the stub speaks plaintext on a non-loopback compose host.
+      # Never enable this outside a laptop.
+      MAAS_VALIDATE_ALLOW_HTTP: "true"
       SESSION_SECRET: local-development-only-session-secret
       M2M_AUTH_REQUIRED: "false"
       MODEL_POLICY_API_SECRET: local-development-model-policy-secret

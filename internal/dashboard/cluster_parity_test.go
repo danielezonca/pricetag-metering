@@ -13,7 +13,7 @@ import (
 // silently shipping a divergent page. The marker scan in mode_test.go cannot
 // catch that class of drift; only a byte compare can.
 var clusterGoldenHashes = map[string]string{
-	"account.html":   "9ec0c16a17aded36ec548073595fee3fc623d0e1e477b766898546cd24cb884d",
+	"account.html":   "b6316e14143c5daa196f60f0c819e2add0ddb89a52e2d9a98813870ed80f5349",
 	"admin.html":     "4c170961d08761ef4e86bd5e3581eb3ae061d45c786685d4167654a764363141",
 	"dashboard.html": "cb84b28c486c654020d4b30e72412c4d397e0a1188f0e3d06b954ab70c036bc5",
 	"manager.html":   "e61803baa41434fb090bd7122e4278ff8d2994be744f364a833dacc7ea5dfff5",

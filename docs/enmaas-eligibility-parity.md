@@ -49,10 +49,12 @@ The Atlas user is fully eligible only when all three checks pass.
 
 The policy is editable by a super admin under **Admin → Access policies**:
 
-- `enmaas_blocked_countries` holds the EnMaaS country blocklist (seeded with
-  `NL`). It is separate from `dashboard_blocked_countries`, because dashboard
-  availability and Works Council inference approval are different decisions.
-  The tab exposes both as per-country checkboxes.
+- `enmaas_blocked_countries` holds the EnMaaS country blocklist. It starts
+  **empty** — no country is blocked by default — and is a deployment decision
+  managed in Admin → Access policies. It is separate from
+  `dashboard_blocked_countries`, because dashboard availability and Works
+  Council inference approval are different decisions. The tab exposes both as
+  per-country checkboxes.
 - `access_policy` holds the guest-list `required_groups` (default from
   `ACCESS_REQUIRED_GROUPS`, normally `enmaas-users`) and
   `allow_unknown_country`. The database row overrides the environment without
@@ -83,9 +85,10 @@ The policy is editable by a super admin under **Admin → Access policies**:
 
 ## Current configuration guidance
 
-- Restricted country for Atlas parity: `NL` is seeded in
-  `enmaas_blocked_countries` (Admin → Access policies → EnMaaS checkbox off).
-  The dashboard list is managed independently on the same tab.
+- Restricted countries: none by default. Add a country to the EnMaaS list only
+  while its Works Council approval is outstanding; the dashboard list is
+  managed independently on the same tab. (NL was the last blocked country and
+  is now approved for EnMaaS.)
 - Required group for Atlas parity: `ACCESS_REQUIRED_GROUPS=enmaas-users` (or
   save the same value in Admin → Access policies). The directory sync should
   populate `rover_groups` from LDAP `memberOf`; until it does, the OIDC

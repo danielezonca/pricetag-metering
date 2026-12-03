@@ -65,13 +65,10 @@ func TestAgreementAndAccessPolicyRoundTrip(t *testing.T) {
 		t.Fatalf("policy metadata = %#v", policy)
 	}
 
-	// EnMaaS country list is independent from the dashboard list. A fresh
-	// database seeds NL, so clear it first and then exercise both directions.
-	if blocked, err := s.EnmaasCountryBlocked(ctx, "NL"); err != nil || !blocked {
-		t.Fatalf("fresh database should seed NL as blocked (%v, %v)", blocked, err)
-	}
-	if changed, err := s.SetEnmaasCountryBlocked(ctx, "test", "NL", false); err != nil || !changed {
-		t.Fatalf("unblock seeded NL changed=%v err=%v", changed, err)
+	// EnMaaS country list is independent from the dashboard list and starts
+	// empty: country policy is a deployment decision, not a code default.
+	if blocked, err := s.EnmaasCountryBlocked(ctx, "NL"); err != nil || blocked {
+		t.Fatalf("fresh database must not block any EnMaaS country (%v, %v)", blocked, err)
 	}
 	if changed, err := s.SetEnmaasCountryBlocked(ctx, "test", "NL", true); err != nil || !changed {
 		t.Fatalf("block NL changed=%v err=%v", changed, err)

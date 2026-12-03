@@ -20,7 +20,34 @@ spec:
           ports:
             - containerPort: 8080
             - containerPort: 9902
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           env:
+            # The gateway endpoints expose per-user financial data and accept
+            # billing events; they are authenticated by default. The gateway
+            # must send this bearer token.
+            - name: M2M_AUTH_REQUIRED
+              value: "true"
+            # Create this Secret before applying the manifest (template:
+            # deploy/examples/metering-internal-auth-secret.yaml):
+            #   oc create secret generic metering-internal-auth \
+            #     --from-literal=token="$(openssl rand -hex 32)"
+            - name: M2M_SHARED_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: metering-internal-auth
+                  key: token
+            # Dashboard login validator. The default is
+            # https://maas-api:8080/internal/v1/api-keys/validate. For an
+            # in-cluster self-signed maas-api, mount its CA and set:
+            # - name: MAAS_API_CA_FILE
+            #   value: /etc/maas-api-ca/service-ca.crt
+            # Plaintext is refused unless MAAS_VALIDATE_ALLOW_HTTP=true
+            # (local development only).
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:

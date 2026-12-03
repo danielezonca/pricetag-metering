@@ -79,6 +79,9 @@ services:
       KEY_SERVICE_USER_HEADER: X-MaaS-Username
       KEY_SERVICE_GROUPS_HEADER: X-MaaS-Group
       MAAS_VALIDATE_URL: ${MAAS_VALIDATE_URL:-http://maas-api:8081/internal/v1/api-keys/validate}
+      # Local stub only. Production must use https or an explicit reviewed
+      # opt-in with the key validator behind TLS.
+      MAAS_VALIDATE_ALLOW_HTTP: ${MAAS_VALIDATE_ALLOW_HTTP:-true}
       # Operator surfaces. MANAGEMENT_PUBLIC_ORIGIN is where browsers reach
       # this deployment (the gateway origin in the full stack).
       MANAGEMENT_API_SECRET: ${MANAGEMENT_API_SECRET:-local-only-management-secret}

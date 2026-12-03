@@ -49,7 +49,7 @@ func TestLoginValidationDoesNotForwardKeysOnRedirect(t *testing.T) {
 
 func loginTransport(t *testing.T, h *AuthHandler) *http.Transport {
 	t.Helper()
-	tr, ok := h.httpClient.Transport.(*http.Transport)
+	tr, ok := h.validatorClient.Transport.(*http.Transport)
 	if !ok {
 		t.Fatalf("login client transport = %T, want *http.Transport", h.httpClient.Transport)
 	}
@@ -118,5 +118,22 @@ func TestLoginValidatorHonorsStandaloneCAFile(t *testing.T) {
 	}
 	if tr.TLSClientConfig.InsecureSkipVerify {
 		t.Fatal("CA file must not disable verification")
+	}
+}
+
+func TestOIDCClientIgnoresMaaSTLSOptions(t *testing.T) {
+	t.Setenv("SESSION_SECRET", "test-session-secret")
+	h := NewAuthHandler(config.Config{
+		MaaSAPITLS: config.MaaSAPITLS{InsecureSkipVerify: true},
+	})
+	tr, ok := h.httpClient.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("OIDC client transport = %T, want *http.Transport", h.httpClient.Transport)
+	}
+	if tr.TLSClientConfig != nil && tr.TLSClientConfig.InsecureSkipVerify {
+		t.Fatal("MaaS skip-verify must not disable OIDC TLS verification")
+	}
+	if h.httpClient.CheckRedirect != nil {
+		t.Fatal("OIDC client must keep the default redirect policy")
 	}
 }
