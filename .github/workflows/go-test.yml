@@ -12,6 +12,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:16
@@ -29,8 +30,8 @@ jobs:
     env:
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
@@ -49,6 +50,7 @@ jobs:
 
   publish-workflow:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,5 +58,10 @@ jobs:
       - name: Test publish workflow guards
         run: |
           python3 -m venv "$RUNNER_TEMP/publish-tests"
-          "$RUNNER_TEMP/publish-tests/bin/pip" install PyYAML==6.0.3
+          printf 'PyYAML==6.0.3 --hash=sha256:ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc\n' \
+            > "$RUNNER_TEMP/publish-tests-requirements.txt"
+          "$RUNNER_TEMP/publish-tests/bin/pip" install \
+            --require-hashes --no-deps --only-binary :all: \
+            -r "$RUNNER_TEMP/publish-tests-requirements.txt"
           "$RUNNER_TEMP/publish-tests/bin/python" -m unittest discover -s tests -p test_publish_workflow.py -v
+          "$RUNNER_TEMP/publish-tests/bin/python" -m unittest discover -s tests -p test_promote_image.py -v

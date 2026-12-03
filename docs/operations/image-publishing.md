@@ -60,6 +60,14 @@ Set the value to `false` to suspend publication. The variable is an explicit
 administrator confirmation gate; it does not independently inspect Quay or
 prove absence of permissions elsewhere. No new custom GitHub token is required.
 
+Create a `release` environment for the `promote` job with required reviewers
+and deployment branches limited to `main`. Store the promotion robot's
+credentials as environment secrets `QUAY_PROMOTE_USERNAME` and
+`QUAY_PROMOTE_TOKEN`; keep the build-only `QUAY_ORG_USERNAME` and
+`QUAY_ORG_TOKEN` repository secrets separate. The protected environment means a
+promotion cannot use the promotion credentials without the configured approval,
+even if a commit changes the promotion script.
+
 ## Manual dispatch and dry runs
 
 Manual dispatch defaults to `dry-run=true`. A dry run checks secret presence,
@@ -78,10 +86,12 @@ credentials.
 
 ## Release and trust policy
 
-Formatting, vetting, tests, and the image build remain gates in the publishing
+Formatting, vetting, tests, and the image build remain gates in the `build`
 job even though the PR test workflow also tests the application. This ensures
 the exact commit being published has passed those checks, including manual
 dispatches. The OCI version and revision labels identify the full commit SHA.
+The `build` job is keyed by commit and the `promote` job by ref, so a burst of
+main pushes cannot drop an intermediate image.
 
 1. Build the image from digest-pinned base indexes and record its manifest
    digest. Export that loaded image to an archive, generate its SPDX SBOM, and
@@ -96,20 +106,51 @@ dispatches. The OCI version and revision labels identify the full commit SHA.
 3. Use GitHub OIDC and the default workflow token to create Sigstore-signed
    SLSA build provenance and a separate signed SPDX SBOM attestation. Both bind
    the repository name to the built manifest digest. Signing failures stop
-   publication. These records are stored with GitHub, not pushed as Quay OCI
-   referrers; signing cannot rewrite the image or its digest.
+   publication. The action emits `provenance.sigstore.json` and
+   `sbom.sigstore.json` bundles. Because `create-storage-record` and
+   `push-to-registry` are both false, it creates neither GitHub attestation
+   records nor Quay OCI referrers; the workflow uploads the bundles as
+   artifacts. Signing cannot rewrite the image or its digest.
 4. Push only a missing SHA tag. Inspect the resulting manifest and require
    its digest to equal the built digest.
-5. Record the immutable image reference in the Actions run summary. Confirm
-   the GitHub `main` ref still equals the run's commit before moving mutable tags.
-6. Attempt the `main` push and then inspect the `main` manifest even if the
-   push failed. Require the manifest to equal the verified SHA digest.
-   A push failure, missing manifest, or digest mismatch fails the run and adds
-   remediation guidance to its log and summary.
+5. Record the immutable image reference in the Actions run summary and expose
+   the verified digest as the `build` job output.
+6. The `promote` job confirms the GitHub `main` ref still equals the run's
+   commit. If main has advanced, promotion is skipped with a notice: the
+   immutable SHA image remains available, and the newer run moves `:main`.
+   Otherwise, `scripts/promote_image.py` authenticates over HTTPS, reads the
+   exact manifest bytes for the verified digest, checks the body hash and the
+   registry's `Docker-Content-Digest` header, then re-reads `sha-<commit>` and
+   refuses to continue if that immutable tag no longer matches. It writes the
+   bytes to `main` with a strong-ETag `If-Match` or `If-None-Match`. It refuses
+   an unconditional overwrite of an existing tag. It skips an idempotent move
+   and re-reads `main` to require the verified digest. After the write, the job
+   re-checks the GitHub `main` ref; if it advanced during promotion, the run
+   fails and dispatches a reconciliation run for current main. A registry write
+   failure, missing manifest, or digest mismatch fails the run and adds
+   remediation guidance to its log and summary. The promotion job checks out
+   the exact `github.sha` commit and runs under the protected `release`
+   environment, so the script and credentials match an approved promotion.
 
-Registry updates are not atomic with respect to other writers. The workflow
-detects a diverged state rather than claiming a successful release. Other
-writers and later runs can change mutable tags after verification.
+The build concurrency group is `publish-build-<commit>`, so every main commit
+gets its own build and reruns or duplicate dispatches of the same commit
+serialize behind that commit's build. The promotion group is
+`publish-promote-<ref>`, so only one `:main` write runs at a time with one
+queued. A queued promotion that is no longer the main tip skips instead of
+overwriting a newer release. This preserves the promise that every main commit
+gets an immutable SHA image without promising that every commit moves `:main`.
+
+Registry updates are not atomic with respect to other writers. The promotion
+script sends `If-Match`/`If-None-Match` when a strong ETag is available and
+verifies the final digest, but Quay does not document conditional manifest
+writes, so an external writer can still change `main` between the read and the
+write. The promotion job is serialized per ref and requires a strong ETag for
+an existing tag, and it re-checks the GitHub `main` ref after the write. A merge
+that landed during promotion fails the run and dispatches a new run for current
+main instead of leaving `:main` stale. Restricted writers, the protected
+environment, repository policy, and the final verification are the remaining
+controls; the workflow records the previous `:main` digest when one existed.
+Other writers and later runs can change mutable tags after verification.
 
 Deployments must set **`METERING_IMAGE_DIGEST` to the digest in the immutable
 image section of the run summary** and use `repository@sha256:...`. **Never
@@ -125,11 +166,15 @@ Keep the currently deployed digest pinned. Do not delete or overwrite a
   restoring registry access. It can fill the missing tag only if the new build
   matches the existing SHA tag.
 - If a rebuilt digest differs, publication fails closed. Floating base tags,
-  build timestamps, and toolchain changes can make rebuilds differ; this
-  workflow does not promise reproducible builds. Investigate the original run
-  and artifacts. Prefer a new reviewed commit for a new build. A deliberately
-  recovered artifact must come from independently verified build evidence,
-  rather than trusting an arbitrary existing registry tag.
+  build timestamps, and toolchain changes can make rebuilds differ. The
+  workflow disables BuildKit provenance/SBOM attestations
+  (`--provenance=false --sbom=false`), so a rerun with identical inputs and
+  toolchain produces the same manifest digest and can resume the same SHA tag.
+  This is not a general byte-for-byte reproducibility guarantee across changed
+  inputs. Investigate the original run and artifacts. Prefer a new reviewed
+  commit for a new build. A deliberately recovered artifact must come from
+  independently verified build evidence, rather than trusting an arbitrary
+  existing registry tag.
 - If only `main` promotion failed, the verified SHA reference remains available.
   Check the latest GitHub main commit and its successful release first. Rerun
   the latest applicable workflow, or have an operator retag its verified digest
@@ -143,32 +188,49 @@ Keep the currently deployed digest pinned. Do not delete or overwrite a
 The workflow uses pinned Trivy 0.77.0 and `actions/attest`, with no custom
 signing token or long-lived signing key. It uploads the SBOM, filtered scan
 report, subject checksums, and signed bundles as a 90-day Actions artifact.
-GitHub attestation records can be verified independently of the artifact
-archive. Keep downloaded signed bundles with long-lived deployment/rollback
-records; artifact retention is not an image expiration policy.
+The action runs with `create-storage-record: false` and
+`push-to-registry: false`, so no GitHub attestation record and no Quay OCI
+referrer is created. Keep downloaded signed bundles with long-lived
+deployment/rollback records; artifact retention is not an image expiration
+policy.
 
-Before deploying a newly published digest, authenticate to the image registry
-as required and verify both attestation types. Set the digest and commit from
-the successful run summary, and the repository used by that deployment:
+Before deploying a newly published digest, download and unpack the
+`metering-security-<sha>-<attempt>` artifact, authenticate to the image registry
+as required, and verify both attestation types. Set the digest, commit, and
+artifact directory from the successful run summary and the downloaded
+artifact:
 
 ```bash
 IMAGE='quay.io/redhat-et/pricetag-metering'
 DIGEST='sha256:replace-with-verified-digest'
 COMMIT='replace-with-full-source-commit'
+ARTIFACT_DIR='/path/to/unpacked/metering-security-sha-attempt'
 
-for PREDICATE in https://slsa.dev/provenance/v1 https://spdx.dev/Document/v2.3; do
-  gh attestation verify "oci://$IMAGE@$DIGEST" \
-    --repo redhat-et/pricetag-metering \
-    --signer-workflow redhat-et/pricetag-metering/.github/workflows/publish.yaml \
-    --source-ref refs/heads/main --source-digest "$COMMIT" \
-    --deny-self-hosted-runners --predicate-type "$PREDICATE" || exit 1
-done
+gh attestation verify "oci://$IMAGE@$DIGEST" \
+  --repo redhat-et/pricetag-metering \
+  --bundle "$ARTIFACT_DIR/provenance.sigstore.json" \
+  --predicate-type https://slsa.dev/provenance/v1 \
+  --signer-workflow redhat-et/pricetag-metering/.github/workflows/publish.yaml \
+  --source-ref refs/heads/main --source-digest "$COMMIT" \
+  --deny-self-hosted-runners || exit 1
+
+gh attestation verify "oci://$IMAGE@$DIGEST" \
+  --repo redhat-et/pricetag-metering \
+  --bundle "$ARTIFACT_DIR/sbom.sigstore.json" \
+  --predicate-type https://spdx.dev/Document/v2.3 \
+  --signer-workflow redhat-et/pricetag-metering/.github/workflows/publish.yaml \
+  --source-ref refs/heads/main --source-digest "$COMMIT" \
+  --deny-self-hosted-runners || exit 1
 ```
 
-Use GitHub-backed verification (the
-default), rather than `--bundle-from-oci`. Existing historical image digests
-predating this workflow will not acquire attestations automatically. A digest
-match alone establishes neither signing identity nor a vulnerability assessment.
+The first bundle asserts SLSA provenance and the second asserts the SPDX
+document. Verification uses the downloaded bundle rather than GitHub-backed
+lookup or `--bundle-from-oci`, because the workflow intentionally creates
+neither storage record nor registry referrer. If the 90-day artifact has
+expired, the attestation cannot be reverified from GitHub alone; retain the
+bundles with the release record. Existing historical image digests predating
+this workflow will not acquire attestations automatically. A digest match alone
+establishes neither signing identity nor a vulnerability assessment.
 
 ## Retention and release decisions
 
@@ -187,26 +249,33 @@ by `go.mod`, and the runtime uses patched UBI 9.9. The pinned compiler runs with
 `GOTOOLCHAIN=local` so Go cannot silently fetch a different toolchain during
 image builds. Refresh these pins in a reviewed PR and rerun the build, tests,
 and vulnerability gate; tags beside the digest are descriptive, not floating
-build inputs. Pins do not promise byte-for-byte reproducible images.
+build inputs. Buildx provenance/SBOM attestations are disabled so the manifest
+digest is stable for an identical rebuild; this is not a guarantee of
+byte-for-byte reproducibility across changed inputs or toolchains.
 
 The scan gate uses `--ignore-unfixed` and `--severity HIGH,CRITICAL`, for both
 OS and Go-library vulnerabilities. Repository ignore files are not applied.
 Fixable findings must be remediated; do not suppress failures to publish an
 image. The initial real scan found four fixable HIGH findings in `go-jose/v4`
-and `x/net`; the dependency updates accompanying this workflow remediate them.
+and `x/net`; the `go-jose/v4` and `x/net` upgrades already on `main` remediate
+them; this PR's diff is workflow, tests, and documentation only.
 
-After administrator activation, publishing remains automatic on main.
-Tag-only releases or an Actions environment with required reviewers are
-governance changes for maintainers to consider separately. This PR deliberately
-retains the existing main release policy and its exact-commit test gate.
-Docs-only commits still publish: adding `paths-ignore` would change the promise
-that main has a corresponding image and needs a separate release-policy
-decision.
+After administrator activation, builds and immutable SHA-tag publication
+remain automatic on main. `:main` promotion runs under the protected `release`
+environment, so it requires the configured approval before using the promotion
+credentials. Tag-only releases remain a separate governance change. The
+exact-commit test gate is retained. Docs-only commits still publish: adding
+`paths-ignore` would change the promise that main has a corresponding image and
+needs a separate release-policy decision. Every push to main builds and publishes its immutable `sha-*` image
+because builds are keyed by commit; `:main` promotion is serialized per ref. A
+queued promotion that is no longer the tip skips with a notice instead of
+overwriting a newer release.
 
 ## Review coverage
 
 This table accounts for every point in
-[noyitz's review](https://github.com/redhat-et/pricetag-metering/pull/171#pullrequestreview-6162202464),
+[noyitz's first review](https://github.com/redhat-et/pricetag-metering/pull/171#pullrequestreview-6162202464)
+and the [follow-up review](https://github.com/redhat-et/pricetag-metering/pull/171#pullrequestreview-6178735654),
 including the follow-ups and nits. Administrative verification is a prerequisite
 for activation, not a completed setting change claimed by this PR.
 
@@ -216,20 +285,46 @@ for activation, not a completed setting change claimed by this PR.
 | Pin `METERING_IMAGE_DIGEST`; never deploy `:main` | Required in the guide and immutable-image run summary. |
 | Untrusted reuse of a pre-existing SHA image | Every existing SHA digest must match the fresh build; mismatches fail before writes. |
 | Restrict robot writes and enable SHA immutability | Administrator verification still required; publishing defaults off until `QUAY_PUBLISH_ENABLED=true` confirms it. |
-| Verify the `:main` tag after moving it | The push and manifest inspection run; failures report the expected digest and recovery procedure. |
+| Verify the `:main` tag after moving it | `scripts/promote_image.py` copies the exact manifest bytes via the registry API, sends `If-Match`/`If-None-Match`, skips idempotent moves, and re-reads `main` to require the verified digest. Quay may ignore conditional writes, so restricted writers and final verification remain controls. |
 | Dry run cannot prove write permission | Explicitly documented in guide, dry-run summary, and PR description; no mutating write probe. |
 | Non-main publishing dispatch exits green | Explicit failure before checkout; non-main dry runs remain allowed. |
 | Coordinate EnMaaS-opps migration or declare destination | Publishing targets the redhat-et repository only; existing deployment pins remain supported. Repository/digest/pull-secret migration requires its own deployment PR. |
 | SBOM | SPDX JSON inventories the exact loaded image before publication. |
-| Provenance and signing | Separate Sigstore-signed GitHub provenance and SBOM attestations bind the image to the built digest before any image push. |
+| Provenance and signing | Separate Sigstore-signed SLSA provenance and SBOM attestations (bundles only) bind the image to the built digest before any image push. |
 | Vulnerability scan gate | Fixable HIGH/CRITICAL OS/library findings and scanner errors fail publication; real scan evidence exercises the policy. |
 | Pin base images | Compatible Go/UBI multiarch index digests and a local-only compiler; security dependencies updated to pass the gate. |
 | Define retention/cleanup | Retain SHA tags while referenced/deployed/needed for rollback; reviewed manual cleanup only. Security evidence artifacts retained 90 days. |
 | Consider docs-only exclusions | Deliberate choice: keep an image for every main commit; no `paths-ignore` that changes the existing contract. |
 | OCI version label is `main` | Label is the full source commit SHA. |
-| Unused digest output | Consumed by final main-tag verification. |
+| Unused digest output | The build exposes the always-computed `digest` and the main-only `verified_digest`; promotion consumes `verified_digest`. |
 | Duplicate Go tests | Deliberate gate: test the exact main merge/dispatch commit with PostgreSQL before publishing, independently of earlier PR tests. |
-| Consider reviewer environment or tag-only releases | Deliberate choice: retain main-based publication after one-time administrator activation; per-release approvals or tags require a separate governance change. |
+| Consider reviewer environment or tag-only releases | Builds and SHA publication remain automatic; `:main` promotion uses a protected `release` environment with required reviewers and separate credentials. Tag-only releases remain a separate governance change. |
+| Rebuild digests changed because of BuildKit attestations | `docker buildx build` uses `--provenance=false --sbom=false`; the build-step regression test asserts both flags and the metadata digest output. |
+| Per-ref concurrency dropped main commits | The build job is keyed by commit SHA; promotion is keyed by ref. Every main commit keeps its immutable SHA image, and stale promotions skip with a notice instead of overwriting a newer `:main`. |
+| Digest hashing via command substitution stripped trailing newlines | Raw manifests are written to files and hashed in place; a regression test hashes a manifest with a trailing newline. |
+| Build step was untested because Docker was stubbed | The fake Docker now handles `buildx build` with `--metadata-file`, and a regression test asserts `containerimage.digest` extraction, digest validation, and the build flags. |
+| Attestation storage wording was ambiguous | Docs state that `create-storage-record: false` and `push-to-registry: false` produce bundles only, with no GitHub record or Quay referrer; verification uses `--bundle` from the downloaded artifact. |
+| Dependency claim did not match the diff | Wording now says the `go-jose/v4` and `x/net` upgrades are already on `main`; this PR's diff is workflow, tests, and documentation only. |
+| PyYAML was version-pinned but not hash-pinned | The workflow test environment installs the pinned manylinux wheel with `--require-hashes` and its SHA-256. |
+| Promotion depended on a local Docker pull/tag/push | Promotion now uses the registry API and writes the exact manifest bytes read from the verified digest; no local image store is involved. |
+| Digest came from client-formatted output | `scripts/promote_image.py` checks the body hash and the registry `Docker-Content-Digest` header before and after the write. |
+| `gh api` failure could look like a stale main | The promote job now fails explicitly on API errors and empty refs. |
+| Build digest output used an ambiguous step ID | The verification step is `verify_digest`; the job output and test reference it explicitly. |
+| Missing-tag detection depended on error text | The promotion script uses HTTP 404 for an absent tag and fails on other statuses. |
+| Promotion target was inferred from `github.repository` | The Quay repository is explicit (`redhat-et/pricetag-metering`), and a regression test asserts it matches the built `IMAGE`. |
+| Promotion inputs could inject URL path segments | The script validates the repository, tag, digest, registry URL, and manifest media type, and URL-quotes the manifest references. |
+| Ref check and registry write were not atomic | The script sends `If-Match`/`If-None-Match` when the registry honors them, and the promote job re-checks the GitHub `main` ref after the write; a race fails the run. |
+| Test workflow used mutable action tags and had no job timeout | `actions/checkout` and `actions/setup-go` are pinned to full SHAs, and both `go-test.yml` jobs have bounded timeouts. |
+| Manifest media type was trusted without validation | The script requires a JSON object with a supported manifest media type before writing the tag. |
+| Promotion trusted the build-time digest without re-reading the SHA tag | The script re-reads `sha-<commit>` immediately before promotion and refuses if it no longer matches the verified digest. |
+| Credentials could be sent over cleartext HTTP | Credentialed promotion requires HTTPS; the script rejects `http` unless `ALLOW_INSECURE_REGISTRY=1` is set for a local test registry. |
+| Promotion script could come from a moved branch tip | The job checks out `github.sha` for both build and promotion, so the script matches the run commit. |
+| A missing registry digest header was accepted | Every manifest read requires `Docker-Content-Digest` and checks it against the exact body hash. |
+| A synthetic `If-Match` was not a real entity tag | The script sends `If-Match` only for a strong ETag and refuses an unconditional overwrite when none is available. |
+| Missing security evidence could leave no durable attestation | The security evidence artifact upload fails if no files are found. |
+| Promotion secrets were exposed to repo code without an approval gate | The promote job runs under the protected `release` environment and uses separate `QUAY_PROMOTE_*` environment secrets. |
+| A raced newer main could be left without a promotion run | A post-write ref advance dispatches a non-dry-run publication run for current main. |
+| Conditional writes were best-effort without a strong ETag | An existing tag is never overwritten without a strong ETag `If-Match`; the script fails instead. |
 
 ## Validate workflow changes
 
@@ -237,12 +332,26 @@ Run these checks on the remote AMD test host, not against production registries:
 
 ```bash
 python3 -m venv /tmp/publish-workflow-tests
-/tmp/publish-workflow-tests/bin/pip install PyYAML==6.0.3
+printf 'PyYAML==6.0.3 --hash=sha256:ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc\n' \
+  > /tmp/publish-workflow-requirements.txt
+/tmp/publish-workflow-tests/bin/pip install \
+  --require-hashes --no-deps --only-binary :all: \
+  -r /tmp/publish-workflow-requirements.txt
 /tmp/publish-workflow-tests/bin/python -m unittest discover -s tests -p test_publish_workflow.py -v
+/tmp/publish-workflow-tests/bin/python -m unittest discover -s tests -p test_promote_image.py -v
 actionlint
 ```
 
-The regression tests execute the workflow's Bash steps with controlled registry
-responses. They cover digest mismatch refusal, safe retries, authentication
-failure, invalid dispatch refs, partial promotion, and manifest rewrites. They
-do not establish real Quay write permission or registry policy configuration.
+The workflow regression tests execute the workflow's Bash steps with controlled
+registry responses. The promotion tests run `scripts/promote_image.py` against a
+local HTTP registry and cover exact manifest-byte copies, idempotent skips,
+`If-Match`/`If-None-Match`, missing strong ETags, authentication failure,
+missing source manifests, source digest mismatches, registry rewrites, create
+conflicts, and write failures. Together they cover digest mismatch refusal,
+safe retries, authentication failure, invalid dispatch refs, stale-main skip,
+post-promotion ref advance, idempotent `:main` skip, SHA-tag mismatch, missing
+registry digest headers, HTTPS enforcement, invalid verified digests,
+registry-digest extraction, build flag checks, and manifest rewrites. They do
+not establish real Quay
+write permission or registry policy configuration, and they do not perform a
+real two-build reproducibility check.

@@ -15,13 +15,19 @@ DIGEST = "sha256:" + hashlib.sha256(MANIFEST.encode()).hexdigest()
 OTHER_MANIFEST = '{"schemaVersion":2,"different":true}'
 
 DOCKER = r'''#!/usr/bin/env python3
-import json, os, sys
+import hashlib, json, os, sys
 from pathlib import Path
 path = Path(os.environ['REGISTRY_STATE'])
 state = json.loads(path.read_text())
 args = sys.argv[1:]
 if args[:1] == ['--config']:
     args = args[2:]
+if 'DOCKER_ARGS_LOG' in os.environ:
+    Path(os.environ['DOCKER_ARGS_LOG']).write_text(json.dumps(args))
+if args[:2] == ['buildx', 'build']:
+    metadata = Path(args[args.index('--metadata-file') + 1])
+    metadata.write_text(json.dumps({'containerimage.digest': os.environ['BUILT_DIGEST']}))
+    sys.exit(0)
 ref = args[-1]
 if args[:3] == ['buildx', 'imagetools', 'inspect']:
     value = state.get(ref)
@@ -31,7 +37,10 @@ if args[:3] == ['buildx', 'imagetools', 'inspect']:
     if value is None:
         print('manifest unknown', file=sys.stderr)
         sys.exit(1)
-    sys.stdout.write(value)
+    if '--format' in args:
+        sys.stdout.write('sha256:' + hashlib.sha256(value.encode()).hexdigest())
+    else:
+        sys.stdout.write(value)
 elif args[:1] == ['push']:
     if state.get('fail_push') == ref:
         print('push failed', file=sys.stderr)
@@ -42,6 +51,23 @@ elif args[:1] == ['save']:
     Path(args[args.index('--output') + 1]).write_text(os.environ['BUILT_MANIFEST'])
 else:
     raise SystemExit('unexpected docker invocation: ' + repr(args))
+'''
+
+GH = r'''#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+if args[:2] == ['workflow', 'run']:
+    if os.environ.get('GH_WORKFLOW_FAILURE'):
+        print('dispatch failure', file=sys.stderr)
+        sys.exit(1)
+    print('dispatched')
+    sys.exit(0)
+assert args[:1] == ['api'], args
+assert '--jq' in args, args
+if os.environ.get('GH_FAILURE'):
+    print('api failure', file=sys.stderr)
+    sys.exit(1)
+print(os.environ.get('REMOTE_MAIN_SHA', os.environ['GITHUB_SHA']))
 '''
 
 TRIVY = r'''#!/usr/bin/env python3
@@ -76,6 +102,9 @@ class PublishWorkflowTests(unittest.TestCase):
         docker = self.directory / "docker"
         docker.write_text(DOCKER)
         docker.chmod(0o755)
+        gh = self.directory / "gh"
+        gh.write_text(GH)
+        gh.chmod(0o755)
         trivy = self.directory / "trivy"
         trivy.write_text(TRIVY)
         trivy.chmod(0o755)
@@ -88,9 +117,9 @@ class PublishWorkflowTests(unittest.TestCase):
             "GITHUB_OUTPUT": str(self.output),
             "GITHUB_STEP_SUMMARY": str(self.summary),
             "REGISTRY_STATE": str(self.state),
+            "DOCKER_ARGS_LOG": str(self.directory / "docker-args.json"),
             "BUILT_MANIFEST": MANIFEST,
             "BUILT_DIGEST": DIGEST,
-            "VERIFIED_DIGEST": DIGEST,
             "GITHUB_SHA": "a" * 40,
             "GITHUB_REF": "refs/heads/main",
             "GITHUB_REPOSITORY": "redhat-et/pricetag-metering",
@@ -101,8 +130,15 @@ class PublishWorkflowTests(unittest.TestCase):
             "DRY_RUN": "false",
             "PUBLISH_ENABLED": "true",
         }
-        workflow = yaml.safe_load((ROOT / ".github/workflows/publish.yaml").read_text())
-        self.steps = {s.get("name"): s for s in workflow["jobs"]["publish"]["steps"]}
+        self.workflow = yaml.safe_load((ROOT / ".github/workflows/publish.yaml").read_text())
+        self.steps = {}
+        names = []
+        for job in self.workflow["jobs"].values():
+            for step in job.get("steps", []):
+                if "name" in step:
+                    names.append(step["name"])
+                    self.steps[step["name"]] = step
+        self.assertEqual(len(names), len(set(names)), "workflow step names must be unique across jobs")
 
     def ref(self, tag="sha-" + "a" * 40):
         return self.env["IMAGE"] + ":" + tag
@@ -144,6 +180,28 @@ class PublishWorkflowTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("digest=" + DIGEST, self.output.read_text())
 
+    def test_digest_hashing_uses_exact_manifest_bytes(self):
+        manifest = MANIFEST + "\n"
+        digest = "sha256:" + hashlib.sha256(manifest.encode()).hexdigest()
+        self.env.update(BUILT_MANIFEST=manifest, BUILT_DIGEST=digest, VERIFIED_DIGEST=digest)
+        result = self.run_step("Record and verify digests", {self.ref(): manifest})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("digest=" + digest, self.output.read_text())
+
+    def test_build_disables_buildx_attestations_and_records_digest(self):
+        result = self.run_step("Build image")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("digest=" + DIGEST, self.output.read_text())
+        args = json.loads((self.directory / "docker-args.json").read_text())
+        self.assertIn("--provenance=false", args)
+        self.assertIn("--sbom=false", args)
+        self.assertEqual(args[args.index("--platform") + 1], "linux/amd64")
+
+    def test_build_rejects_invalid_metadata_digest(self):
+        self.env["BUILT_DIGEST"] = "not-a-digest"
+        result = self.run_step("Build image")
+        self.assertNotEqual(result.returncode, 0)
+
     def test_publish_from_non_main_ref_fails(self):
         self.env["GITHUB_REF"] = "refs/heads/feature"
         result = self.run_step("Validate publish request")
@@ -167,23 +225,66 @@ class PublishWorkflowTests(unittest.TestCase):
         result = self.run_step("Validate publish request")
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_main_tag_is_moved_and_verified(self):
-        result = self.run_step("Move and verify main tags", {})
+    def test_stale_main_promotion_is_skipped(self):
+        self.env["REMOTE_MAIN_SHA"] = "b" * 40
+        result = self.run_step("Check main is still the run commit")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        state = json.loads(self.state.read_text())
-        self.assertEqual(state[self.ref("main")], MANIFEST)
+        self.assertIn("stale=true", self.output.read_text())
+        self.assertIn("skipping", result.stdout)
+        self.assertIn("Main promotion skipped", self.summary.read_text())
 
-    def test_push_failure_does_not_skip_verification(self):
-        result = self.run_step("Move and verify main tags", {
-            "fail_push": self.ref("main"),
-        })
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("::error::", result.stdout)
-        self.assertIn(DIGEST, result.stdout)
+    def test_current_main_promotion_continues(self):
+        result = self.run_step("Check main is still the run commit")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("stale=false", self.output.read_text())
 
-    def test_registry_manifest_rewrite_fails_final_verification(self):
-        result = self.run_step("Move and verify main tags", {"push_manifest": OTHER_MANIFEST})
+    def test_main_check_fails_on_api_error(self):
+        self.env["GH_FAILURE"] = "1"
+        result = self.run_step("Check main is still the run commit")
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot read the GitHub main ref", result.stdout)
+
+    def test_main_check_rejects_empty_ref(self):
+        self.env["REMOTE_MAIN_SHA"] = ""
+        result = self.run_step("Check main is still the run commit")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("empty main ref", result.stdout)
+
+    def test_post_promotion_main_advance_fails(self):
+        self.env["REMOTE_MAIN_SHA"] = "b" * 40
+        result = self.run_step("Verify main did not advance during promotion")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("main advanced", result.stdout)
+
+    def test_post_promotion_main_stable(self):
+        result = self.run_step("Verify main did not advance during promotion")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_promote_job_uses_registry_api(self):
+        promote = self.workflow["jobs"]["promote"]
+        steps = {step.get("name"): step for step in promote["steps"]}
+        self.assertTrue(promote["steps"][0]["uses"].startswith("actions/checkout@"))
+        self.assertEqual(promote["steps"][0]["with"]["ref"], "${{ github.sha }}")
+        step = steps["Promote verified digest to main"]
+        self.assertEqual(step["env"]["DIGEST"], "${{ needs.build.outputs.verified_digest }}")
+        self.assertEqual(step["env"]["SOURCE_TAG"], "sha-${{ github.sha }}")
+        self.assertEqual(step["env"]["REGISTRY_USERNAME"], "${{ secrets.QUAY_PROMOTE_USERNAME }}")
+        self.assertEqual(step["env"]["REGISTRY_TOKEN"], "${{ secrets.QUAY_PROMOTE_TOKEN }}")
+        self.assertEqual(step["run"], "python3 scripts/promote_image.py")
+        self.assertEqual(promote["environment"], "release")
+        self.assertEqual(promote["permissions"]["actions"], "write")
+        self.assertEqual(
+            self.workflow["jobs"]["build"]["env"]["IMAGE"],
+            "quay.io/" + step["env"]["REPOSITORY"],
+        )
+        self.assertNotIn("Log in to Quay (promotion)", steps)
+
+    def test_security_evidence_upload_fails_when_empty(self):
+        steps = {step.get("name"): step for step in self.workflow["jobs"]["build"]["steps"]}
+        self.assertEqual(
+            steps["Retain release security evidence"]["with"]["if-no-files-found"],
+            "error",
+        )
 
     def test_clean_image_produces_sbom_and_scan_report(self):
         result = self.run_step("Generate SBOM and enforce vulnerability policy")
@@ -226,6 +327,7 @@ class PublishWorkflowTests(unittest.TestCase):
         for name in ["Sign build provenance", "Sign SBOM"]:
             self.assertEqual(self.steps[name]["with"]["subject-checksums"], "${{ runner.temp }}/image-subjects.sha256")
             self.assertEqual(self.steps[name]["with"]["push-to-registry"], False)
+            self.assertEqual(self.steps[name]["with"]["create-storage-record"], False)
 
     def test_partial_signing_failure_keeps_available_bundle(self):
         bundle = self.directory / "completed-provenance.json"
@@ -235,6 +337,18 @@ class PublishWorkflowTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.directory / "provenance.sigstore.json").read_text(), '{"signed":true}')
         self.assertFalse((self.directory / "sbom.sigstore.json").exists())
+
+    def test_every_commit_builds_and_promotion_is_serialized_per_ref(self):
+        self.assertNotIn("concurrency", self.workflow)
+        build = self.workflow["jobs"]["build"]
+        promote = self.workflow["jobs"]["promote"]
+        self.assertEqual(build["concurrency"]["group"], "publish-build-${{ github.sha }}")
+        self.assertEqual(build["concurrency"]["cancel-in-progress"], False)
+        self.assertEqual(promote["concurrency"]["group"], "publish-promote-${{ github.ref }}")
+        self.assertEqual(promote["concurrency"]["cancel-in-progress"], False)
+        self.assertEqual(promote["needs"], "build")
+        self.assertEqual(build["outputs"]["digest"], "${{ steps.build.outputs.digest }}")
+        self.assertEqual(build["outputs"]["verified_digest"], "${{ steps.verify_digest.outputs.digest }}")
 
 
 if __name__ == "__main__":
