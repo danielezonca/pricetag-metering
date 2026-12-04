@@ -22,11 +22,23 @@ state = json.loads(path.read_text())
 args = sys.argv[1:]
 if args[:1] == ['--config']:
     args = args[2:]
-if 'DOCKER_ARGS_LOG' in os.environ:
+if 'DOCKER_INVOCATIONS_LOG' in os.environ:
+    with open(os.environ['DOCKER_INVOCATIONS_LOG'], 'a') as log:
+        log.write(json.dumps(args) + '\n')
+if 'DOCKER_ARGS_LOG' in os.environ and args[:2] == ['buildx', 'build']:
     Path(os.environ['DOCKER_ARGS_LOG']).write_text(json.dumps(args))
 if args[:2] == ['buildx', 'build']:
+    output = args[args.index('--output') + 1]
+    destination = next(part.split('=', 1)[1] for part in output.split(',') if part.startswith('dest='))
+    Path(destination).write_text('docker archive')
     metadata = Path(args[args.index('--metadata-file') + 1])
     metadata.write_text(json.dumps({'containerimage.digest': os.environ['BUILT_DIGEST']}))
+    sys.exit(0)
+if args[:1] == ['load']:
+    assert args[1] == '--input', args
+    assert Path(args[2]).read_text() == 'docker archive', args
+    sys.exit(0)
+if args[:2] == ['image', 'inspect']:
     sys.exit(0)
 ref = args[-1]
 if args[:3] == ['buildx', 'imagetools', 'inspect']:
@@ -118,6 +130,7 @@ class PublishWorkflowTests(unittest.TestCase):
             "GITHUB_STEP_SUMMARY": str(self.summary),
             "REGISTRY_STATE": str(self.state),
             "DOCKER_ARGS_LOG": str(self.directory / "docker-args.json"),
+            "DOCKER_INVOCATIONS_LOG": str(self.directory / "docker-invocations.jsonl"),
             "BUILT_MANIFEST": MANIFEST,
             "BUILT_DIGEST": DIGEST,
             "GITHUB_SHA": "a" * 40,
@@ -196,15 +209,18 @@ class PublishWorkflowTests(unittest.TestCase):
         args = json.loads((self.directory / "docker-args.json").read_text())
         self.assertIn("--provenance=false", args)
         self.assertIn("--sbom=false", args)
+        self.assertNotIn("--build-arg", args)
         self.assertEqual(args[args.index("--platform") + 1], "linux/amd64")
-        self.assertEqual(
-            args[args.index("--output") + 1],
-            "type=docker,rewrite-timestamp=true",
-        )
-        self.assertEqual(
-            args[args.index("--build-arg") + 1],
-            "SOURCE_DATE_EPOCH=1700000000",
-        )
+        output = args[args.index("--output") + 1]
+        self.assertTrue(output.startswith("type=docker,dest="), output)
+        self.assertIn("rewrite-timestamp=true", output)
+        invocations = [
+            json.loads(line)
+            for line in (self.directory / "docker-invocations.jsonl").read_text().splitlines()
+        ]
+        archive = output.split("dest=", 1)[1].split(",", 1)[0]
+        self.assertIn(["load", "--input", archive], invocations)
+        self.assertIn(["image", "inspect", self.ref()], invocations)
 
     def test_registry_credentials_are_loaded_only_on_main(self):
         steps = {step.get("name"): step for step in self.workflow["jobs"]["build"]["steps"]}

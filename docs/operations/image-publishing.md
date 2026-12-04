@@ -80,13 +80,14 @@ Set the value to `false` to suspend publication. The variable is an explicit
 administrator confirmation gate; it does not independently inspect Quay or
 prove absence of permissions elsewhere. No new custom GitHub token is required.
 
-Create a `release` environment for the `promote` job with required reviewers
-and deployment branches limited to `main`. Store the promotion robot's
+Create a `release` environment for the `promote` job and limit deployment
+branches to `main`. Do not add required reviewers if main publishing is meant to
+remain automatic after administrator activation. Store the promotion robot's
 credentials as environment secrets `QUAY_PROMOTE_USERNAME` and
 `QUAY_PROMOTE_TOKEN`; keep the build-only `QUAY_ORG_USERNAME` and
-`QUAY_ORG_TOKEN` repository secrets separate. The protected environment means a
-promotion cannot use the promotion credentials without the configured approval,
-even if a commit changes the promotion script.
+`QUAY_ORG_TOKEN` repository secrets separate. The environment scopes the
+promotion credentials to the `promote` job; it is not an approval gate unless
+required reviewers are configured.
 
 ## Manual dispatch and dry runs
 
@@ -115,13 +116,14 @@ The `build` job is keyed by commit and the `promote` job by ref, so a burst of
 main pushes cannot drop an intermediate image.
 
 1. Build the image from digest-pinned base indexes and record its manifest
-   digest. Set `SOURCE_DATE_EPOCH` to the commit timestamp, use the docker
-   exporter's `rewrite-timestamp=true`, and disable buildx provenance/SBOM
-   metadata so rebuilding the same commit produces the same digest. Export that
-   loaded image to an archive, generate its SPDX SBOM, and
-   scan the same archive. Fail on scanner/database errors or fixable HIGH or
-   CRITICAL vulnerabilities before any image push. Unfixed vulnerabilities are
-   outside this gate; this is not a claim that the image has no vulnerabilities.
+   digest. Set `SOURCE_DATE_EPOCH` to the commit timestamp, export a Docker
+   archive with `type=docker,dest=...` and `rewrite-timestamp=true`, and
+   disable buildx provenance/SBOM metadata so rebuilding the same commit
+   produces the same digest. Load the archive into Docker, generate its SPDX
+   SBOM from the loaded image, and scan the same archive. Fail on
+   scanner/database errors or fixable HIGH or CRITICAL vulnerabilities before
+   any image push. Unfixed vulnerabilities are outside this gate; this is not a
+   claim that the image has no vulnerabilities.
 2. Inspect `sha-<full commit SHA>` in the repository. Every existing tag
    must equal the freshly built digest. Missing tags can be published; matching
    tags are left untouched. Any mismatch or registry access error stops the run
@@ -172,8 +174,9 @@ previous digest as an `If-Match` validator; when creating `main` it sends
 the authoritative check. The promotion job is serialized per ref and re-checks
 the GitHub `main` ref after the write. A merge that landed during promotion
 fails the run and dispatches a new run for current main instead of leaving
-`:main` stale. Restricted writers, the protected environment, repository policy,
-per-ref serialization, and the final verification are the remaining controls;
+`:main` stale. Restricted writers, environment-scoped credentials, repository
+policy, per-ref serialization, and the final verification are the remaining
+controls;
 the workflow records the previous `:main` digest when one existed. Other
 writers and later runs can change mutable tags after verification.
 
@@ -286,9 +289,10 @@ and `x/net`; the `go-jose/v4` and `x/net` upgrades already on `main` remediate
 them; this PR's diff is workflow, tests, and documentation only.
 
 After administrator activation, builds and immutable SHA-tag publication
-remain automatic on main. `:main` promotion runs under the protected `release`
-environment, so it requires the configured approval before using the promotion
-credentials. Tag-only releases remain a separate governance change. The
+remain automatic on main. `:main` promotion runs under the `release`
+environment to scope the promotion credentials; it remains automatic when no
+required reviewers are configured. Tag-only releases remain a separate
+governance change. The
 exact-commit test gate is retained. Docs-only commits still publish: adding
 `paths-ignore` would change the promise that main has a corresponding image and
 needs a separate release-policy decision. Every push to main builds and publishes its immutable `sha-*` image
@@ -323,11 +327,11 @@ for activation, not a completed setting change claimed by this PR.
 | OCI version label is `main` | Label is the full source commit SHA. |
 | Unused digest output | The build exposes the always-computed `digest` and the main-only `verified_digest`; promotion consumes `verified_digest`. |
 | Duplicate Go tests | Deliberate gate: test the exact main merge/dispatch commit with PostgreSQL before publishing, independently of earlier PR tests. |
-| Consider reviewer environment or tag-only releases | Builds and SHA publication remain automatic; `:main` promotion uses a protected `release` environment with required reviewers and separate credentials. Tag-only releases remain a separate governance change. |
+| Consider reviewer environment or tag-only releases | Builds and SHA publication remain automatic; `:main` promotion uses the `release` environment for environment-scoped credentials and requires no reviewers. Adding reviewers would make promotion manual. Tag-only releases remain a separate governance change. |
 | Rebuild digests changed because of BuildKit attestations | `docker buildx build` uses `--provenance=false --sbom=false`; the build-step regression test asserts both flags and the metadata digest output. |
 | Per-ref concurrency dropped main commits | The build job is keyed by commit SHA; promotion is keyed by ref. Every main commit keeps its immutable SHA image, and stale promotions skip with a notice instead of overwriting a newer `:main`. |
 | Digest hashing via command substitution stripped trailing newlines | Raw manifests are written to files and hashed in place; a regression test hashes a manifest with a trailing newline. |
-| Build step was untested because Docker was stubbed | The fake Docker now handles `buildx build` with `--metadata-file`, and a regression test asserts `containerimage.digest` extraction, digest validation, and the build flags. |
+| Build step was untested because Docker was stubbed | The fake Docker now handles `buildx build` with an exported archive and `--metadata-file`, plus `docker load` and image inspection. A regression test asserts `containerimage.digest` extraction, digest validation, the file-destination exporter, and the build flags. |
 | Attestation storage wording was ambiguous | Docs now state that `actions/attest` creates GitHub attestation records, while `create-storage-record: false` suppresses artifact-metadata storage records and `push-to-registry: false` suppresses Quay referrers; verification uses downloaded bundles for offline checks and can also use GitHub-backed lookup. |
 | Dependency claim did not match the diff | Wording now says the `go-jose/v4` and `x/net` upgrades are already on `main`; this PR's diff is workflow, tests, and documentation only. |
 | PyYAML was version-pinned but not hash-pinned | The workflow test environment installs the pinned manylinux wheel with `--require-hashes` and its SHA-256. |
@@ -347,13 +351,13 @@ for activation, not a completed setting change claimed by this PR.
 | A missing registry digest header was accepted | Every manifest read requires `Docker-Content-Digest` and checks it against the exact body hash. |
 | A synthetic `If-Match` was not a real entity tag | The script uses a strong ETag when available and otherwise uses the verified previous digest as a best-effort `If-Match` validator. Quay ignores conditional writes, so the final re-read remains mandatory. |
 | Missing security evidence could leave no durable attestation | The security evidence artifact upload fails if no files are found. |
-| Promotion secrets were exposed to repo code without an approval gate | The promote job runs under the protected `release` environment and uses separate `QUAY_PROMOTE_*` environment secrets. |
+| Promotion secrets were exposed to repo code without an approval gate | The promote job runs under the `release` environment and uses separate `QUAY_PROMOTE_*` environment secrets. No required reviewers are configured, so activation keeps promotion automatic; adding reviewers would require approval. |
 | A raced newer main could be left without a promotion run | A post-write ref advance dispatches a non-dry-run publication run for current main. |
 | Conditional writes were best-effort without a strong ETag | Quay does not expose ETags, so the script falls back to a digest-based `If-Match`; the per-ref lock, restricted writers, and final digest verification are the controls. |
 | Quay might not enforce conditional tag writes | Quay does not enforce `If-Match`; activation accepts that residual race, with serialized promotion, restricted writer credentials, and post-write digest verification. |
 | Build credentials were available to non-main dry runs | Credential checks, registry login, and SHA-tag checks now run only on `refs/heads/main`. |
 | Build robot can write `main` because Quay grants are repository-scoped | Build credentials are limited to protected `main`; full tag-level isolation requires a separate build repository, which is outside this workflow change. |
-| Rebuild timestamps changed the digest | `SOURCE_DATE_EPOCH` is pinned to the commit timestamp, the docker exporter rewrites layer timestamps, and buildx provenance/SBOM metadata is disabled, so a rerun can resume the same SHA tag. |
+| Rebuild timestamps changed the digest | `SOURCE_DATE_EPOCH` is pinned to the commit timestamp, the Docker exporter writes a file destination with `rewrite-timestamp=true`, and buildx provenance/SBOM metadata is disabled, so a rerun can resume the same SHA tag. `SOURCE_DATE_EPOCH` is not passed as an unused Docker build arg. |
 
 ## Validate workflow changes
 
@@ -380,7 +384,7 @@ conflicts, and write failures. Together they cover digest mismatch refusal,
 safe retries, authentication failure, invalid dispatch refs, stale-main skip,
 post-promotion ref advance, idempotent `:main` skip, SHA-tag mismatch, missing
 registry digest headers, HTTPS enforcement, invalid verified digests,
-registry-digest extraction, build flag checks, and manifest rewrites. They do
-not establish real Quay
-write permission or registry policy configuration, and they do not perform a
-real two-build reproducibility check.
+registry-digest extraction, archive export/load, build flag checks, and manifest
+rewrites. They do not establish real Quay write permission or registry policy
+configuration. A real two-build dry run compared the exported manifest digests;
+the workflow tests themselves do not rebuild the image.
