@@ -201,12 +201,14 @@ class PromoteImageTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("uses http", result.stderr)
 
-    def test_existing_tag_without_strong_etag_is_rejected(self):
+    def test_existing_tag_without_etag_uses_previous_digest(self):
         self.state.tags["main"] = OTHER_DIGEST
         self.state.omit_etag = True
         result = self.run_script()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("strong ETag", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.state.tags["main"], DIGEST)
+        _, _, headers = self.state.puts[0]
+        self.assertEqual(headers["if-match"], f'"{OTHER_DIGEST}"')
 
     def test_missing_registry_digest_header_is_rejected(self):
         self.state.omit_get_digest = True

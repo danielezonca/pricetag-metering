@@ -8,10 +8,11 @@ image store rewriting the manifest. It verifies both the body hash and the
 registry's ``Docker-Content-Digest`` header before and after the write.
 
 The script sends ``If-None-Match: *`` when creating the tag and ``If-Match``
-when replacing it. Registries that implement conditional manifest writes get
-compare-and-swap semantics; registries that ignore the headers still get the
-post-write verification. Quay's tag API is not documented to enforce them, so
-restricted writers and the final verification remain part of the control.
+when replacing it. It prefers a strong ETag if the registry returns one; Quay
+does not return ETags for manifest GETs, so the verified previous digest is
+used as a best-effort ``If-Match`` validator instead. Quay ignores conditional
+manifest writes, so the per-ref concurrency group, restricted writers, and the
+post-write digest check remain the controls.
 """
 
 from __future__ import annotations
@@ -153,11 +154,13 @@ def put_manifest(
     if previous_digest is None:
         headers["If-None-Match"] = "*"
     else:
-        if not etag or etag.startswith("W/"):
-            raise PromotionError(
-                f"registry did not return a strong ETag for {tag}; refusing an unconditional overwrite"
-            )
-        headers["If-Match"] = etag
+        # Prefer a strong ETag when the registry provides one. Quay currently
+        # returns no ETag for manifest GETs; use the verified previous digest
+        # as an opaque validator. Quay ignores the header, so the final re-read
+        # is still the authoritative check.
+        headers["If-Match"] = (
+            etag if etag and not etag.startswith("W/") else f'"{previous_digest}"'
+        )
     status, response_headers, response_body = request(
         manifest_url(base_url, repository, tag),
         method="PUT",
