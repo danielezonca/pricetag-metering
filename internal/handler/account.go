@@ -15,10 +15,18 @@ import (
 // enters the repository.
 type AccountHandler struct {
 	cfg config.Config
+	// dashboardGate decides whether the usage views are visible; the account
+	// and key surface stays available to region-blocked users.
+	dashboardGate *DashboardCountryGate
 }
 
 func NewAccountHandler(cfg config.Config) *AccountHandler {
 	return &AccountHandler{cfg: cfg}
+}
+
+// SetDashboardGate wires the usage-visibility policy into the account page.
+func (h *AccountHandler) SetDashboardGate(g *DashboardCountryGate) {
+	h.dashboardGate = g
 }
 
 func (h *AccountHandler) ServeAccount(w http.ResponseWriter, r *http.Request) {
@@ -53,7 +61,19 @@ func (h *AccountHandler) ServeAccount(w http.ResponseWriter, r *http.Request) {
 		}
 		data = []byte(strings.Replace(string(data), "/* ACCOUNT_KEY_CONTROLS */", string(controls)+"\n"+string(tables), 1))
 	}
-	page := strings.NewReplacer("{{GATEWAY_URL}}", html.EscapeString(gateway)).Replace(string(data))
+	usageVisible := "true"
+	if h.dashboardGate != nil && !h.dashboardGate.Visible(r.Context(), r) {
+		usageVisible = "false"
+	}
+	keysAllowed := "true"
+	if !h.cfg.StandaloneManagement() && len(NormalizeGroups(sessionGroups(r, h.cfg))) == 0 {
+		keysAllowed = "false"
+	}
+	page := strings.NewReplacer(
+		"{{GATEWAY_URL}}", html.EscapeString(gateway),
+		"{{USAGE_VISIBLE}}", usageVisible,
+		"{{KEYS_ALLOWED}}", keysAllowed,
+	).Replace(string(data))
 	if h.cfg.StandaloneManagement() {
 		page = string(dashboard.WithSessionDialog([]byte(page)))
 	}

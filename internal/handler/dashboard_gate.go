@@ -145,6 +145,38 @@ func (g *DashboardCountryGate) snapshot() (map[string]struct{}, bool) {
 	return nil, false
 }
 
+// Visible reports whether the usage dashboard is visible to the caller under
+// the country policy. It applies the same rules as Wrap (fail open, unknown
+// country allowed, super-admins exempt) without writing a response, so pages
+// that remain available to region-blocked people — the account/key surface —
+// can hide only the usage views.
+func (g *DashboardCountryGate) Visible(ctx context.Context, r *http.Request) bool {
+	if g == nil || g.store == nil {
+		return true
+	}
+	user := strings.TrimSpace(r.Header.Get(g.cfg.UserHeader))
+	if user == "" {
+		return true
+	}
+	blockedSet := g.blockedCountries(ctx)
+	if len(blockedSet) == 0 {
+		return true
+	}
+	profile, err := g.store.PartnerUserByMaaSUsername(ctx, user)
+	if err != nil {
+		slog.Warn("usage visibility check skipped: directory lookup failed", "error", err)
+		return true
+	}
+	country := storage.DashboardCountryOf(profile.Tags)
+	if country == "" {
+		return true
+	}
+	if _, blocked := blockedSet[country]; !blocked {
+		return true
+	}
+	return IsPartnerSuperAdmin(ctx, g.cfg, g.store, r)
+}
+
 // Wrap gates one session-authenticated handler.
 func (g *DashboardCountryGate) Wrap(next http.HandlerFunc) http.HandlerFunc {
 	if g == nil || g.store == nil {

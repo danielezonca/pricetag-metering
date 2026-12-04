@@ -429,6 +429,13 @@ func main() {
 		auth := func(next http.HandlerFunc) http.HandlerFunc {
 			return authHandler.RequireAuth(dashboardGate.Wrap(next))
 		}
+		// sessionAuth is session-only: the account/key/onboarding surface must
+		// stay reachable when the usage dashboard is hidden by country policy.
+		sessionAuth := func(next http.HandlerFunc) http.HandlerFunc {
+			return authHandler.RequireAuth(next)
+		}
+		accountHandler.SetDashboardGate(dashboardGate)
+		keysHandler.SetDashboardGate(dashboardGate)
 		if cfg.StandaloneManagement() {
 			// The management endpoints and the login flow apply their own
 			// same-origin (RequireBrowserOrigin) checks; the general session
@@ -440,7 +447,7 @@ func main() {
 			mux.HandleFunc("/api/v1/management/keys", handler.RequireManagement(cfg, store, auth, handler.NewManagementKeysHandler(store, cfg, maasClient)))
 			mux.HandleFunc("/api/v1/management/", handler.RequireManagement(cfg, store, auth, handler.NewManagementHandler(store, cfg)))
 			// Existing standalone bookmarks now use the upstream account page.
-			mux.HandleFunc("/management", auth(func(w http.ResponseWriter, r *http.Request) {
+			mux.HandleFunc("/management", sessionAuth(func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, "/account?tab=keys", http.StatusFound)
 			}))
 		}
@@ -505,13 +512,14 @@ func main() {
 		// EnMaaS onboarding: the eligibility checklist, its state API, and the
 		// AI policy acknowledgement page. These stay outside the dashboard
 		// country gate so a region-blocked person still sees why.
-		plainAuth := func(next http.HandlerFunc) http.HandlerFunc { return authHandler.RequireAuth(next) }
 		mux.HandleFunc("/legal/terms", onboardingHandler.ServeTerms)
-		mux.HandleFunc("/onboarding", plainAuth(onboardingHandler.ServeOnboarding))
-		mux.HandleFunc("/api/v1/me/onboarding", plainAuth(onboardingHandler.HandleState))
-		mux.HandleFunc("/api/v1/me/onboarding/accept", plainAuth(onboardingHandler.HandleAcceptTerms))
+		mux.HandleFunc("/onboarding", sessionAuth(onboardingHandler.ServeOnboarding))
+		mux.HandleFunc("/api/v1/me/onboarding", sessionAuth(onboardingHandler.HandleState))
+		mux.HandleFunc("/api/v1/me/onboarding/accept", sessionAuth(onboardingHandler.HandleAcceptTerms))
 		mux.HandleFunc("/admin/access", auth(handler.RequirePartnerSuperAdmin(cfg, store, onboardingHandler.ServeAccessPolicyPage)))
-		mux.HandleFunc("/account", auth(accessGate.RequireAccount(accountHandler.ServeAccount)))
+		// The account page is key-capable even when usage visibility is off:
+		// the page itself hides the usage views using whoami.usageVisible.
+		mux.HandleFunc("/account", sessionAuth(accessGate.RequireAccount(accountHandler.ServeAccount)))
 		mux.HandleFunc("/api/v1/me/usage/summary", auth(meUsageHandler.HandleSummary))
 		mux.HandleFunc("/api/v1/me/usage/models", auth(meUsageHandler.HandleModels))
 		mux.HandleFunc("/api/v1/me/usage/timeline", auth(meUsageHandler.HandleTimeline))
@@ -523,13 +531,13 @@ func main() {
 		onboardedKeys := func(next http.HandlerFunc) http.HandlerFunc {
 			return accessGate.RequireOnboardedAPI(next)
 		}
-		mux.HandleFunc("/api/v1/me/keys", auth(onboardedKeys(adminHandler.HandleMyKeys)))
-		mux.HandleFunc("/api/v1/me/keys/", auth(onboardedKeys(adminHandler.HandleMyKeys)))
-		mux.HandleFunc("/me/keys", auth(onboardedKeys(adminHandler.HandleMyKeys)))
-		mux.HandleFunc("/me/keys/", auth(onboardedKeys(adminHandler.HandleMyKeys)))
-		mux.HandleFunc("/me/whoami", auth(keysHandler.HandleWhoAmI))
-		mux.HandleFunc("/api/v1/whoami", auth(keysHandler.HandleWhoAmI))
-		mux.HandleFunc("/whoami", auth(keysHandler.HandleWhoAmI))
+		mux.HandleFunc("/api/v1/me/keys", sessionAuth(onboardedKeys(adminHandler.HandleMyKeys)))
+		mux.HandleFunc("/api/v1/me/keys/", sessionAuth(onboardedKeys(adminHandler.HandleMyKeys)))
+		mux.HandleFunc("/me/keys", sessionAuth(onboardedKeys(adminHandler.HandleMyKeys)))
+		mux.HandleFunc("/me/keys/", sessionAuth(onboardedKeys(adminHandler.HandleMyKeys)))
+		mux.HandleFunc("/me/whoami", sessionAuth(keysHandler.HandleWhoAmI))
+		mux.HandleFunc("/api/v1/whoami", sessionAuth(keysHandler.HandleWhoAmI))
+		mux.HandleFunc("/whoami", sessionAuth(keysHandler.HandleWhoAmI))
 
 		// Dashboard — session required, per-user scoping in handlers. The API
 		// and page are administrator-only while user dashboard access is pending

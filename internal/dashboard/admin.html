@@ -901,7 +901,7 @@ td .tag{white-space:nowrap}
 <div class="tab-panel" id="tab-dashboard-policies">
   <div class="card">
     <div class="card-hdr"><div><span class="card-title">Access policies</span><span class="card-count" id="dashboard-policies-meta"></span></div><button class="btn btn-outline" style="padding:5px 12px;font-size:10px" onclick="loadDashboardPolicies()">Refresh</button></div>
-    <div class="ts" style="margin-bottom:14px">Per-country eligibility for the dashboard and EnMaaS onboarding/key issuance. <strong>Dashboard</strong> controls the usage pages only; <strong>EnMaaS</strong> controls onboarding and key issuance. Inference gating is handled by the gateway entitlement policy. Super-admins are always exempt from the dashboard gate.</div>
+    <div class="ts" style="margin-bottom:14px">Per-country eligibility for usage visibility and EnMaaS onboarding/key issuance. <strong>Usage visibility</strong> controls whether the person can see their own usage pages — and, for managers, the My team view. It does <em>not</em> gate API keys or inference. <strong>EnMaaS</strong> controls onboarding and key issuance. Inference gating is handled by the gateway entitlement policy. Super-admins are always exempt from the usage-visibility gate.</div>
 
     <div class="card" style="margin-bottom:16px;padding:14px">
       <label for="dp-groups" style="display:block;font-size:11px;color:var(--t2);margin-bottom:4px">Required EnMaaS group(s)</label>
@@ -917,7 +917,7 @@ td .tag{white-space:nowrap}
     </div>
     <div class="tbl-wrap" style="max-height:440px;overflow:auto">
       <table class="tbl">
-        <thead><tr><th>Country</th><th>Code</th><th style="text-align:center">Dashboard</th><th style="text-align:center">EnMaaS</th></tr></thead>
+        <thead><tr><th>Country</th><th>Code</th><th style="text-align:center">Usage visibility</th><th style="text-align:center">EnMaaS</th></tr></thead>
         <tbody id="dp-rows"><tr><td colspan="4" class="dim">Loading policy...</td></tr></tbody>
       </table>
     </div>
@@ -1194,11 +1194,11 @@ function refreshTab(name, manual) {
 }
 
 /* ================================================================
-   Access policies: per-country dashboard + EnMaaS eligibility
+   Access policies: per-country usage visibility + EnMaaS eligibility
    ================================================================ */
 var dpISO = [];
 var dpNames = null;
-var dpBlocked = {};      // dashboard-disabled set
+var dpBlocked = {};      // usage-hidden set (legacy dashboard field)
 var dpEnmaas = {};       // enmaas-disabled set
 function dpName(code) {
   try {
@@ -1213,7 +1213,7 @@ function dpApply(data) {
   dpEnmaas = {};
   (data.enmaas_blocked || []).forEach(function (c) { dpEnmaas[c] = true; });
   document.getElementById('dashboard-policies-meta').textContent =
-    Object.keys(dpBlocked).length + ' dashboard-off · ' + Object.keys(dpEnmaas).length + ' enmaas-off · ' + (data.people || 0) + ' people';
+    Object.keys(dpBlocked).length + ' usage-hidden · ' + Object.keys(dpEnmaas).length + ' enmaas-off · ' + (data.people || 0) + ' people';
   var groups = document.getElementById('dp-groups');
   if (groups && document.activeElement !== groups) groups.value = (data.required_groups || []).join(', ');
   var unknown = document.getElementById('dp-unknown');
@@ -1247,7 +1247,7 @@ function setCountryAccess(code, dashboardBlocked, enmaasBlocked) {
   // Both flags carry the blocked state; the handler applies only what is sent
   // and keeps the legacy bare-{country} block-dashboard meaning.
   var body = { country: code, dashboard: !!dashboardBlocked, enmaas: !!enmaasBlocked };
-  var label = 'dashboard and EnMaaS';
+  var label = 'usage visibility and EnMaaS';
   var status = document.getElementById('dp-status');
   status.textContent = 'Updating ' + dpName(code) + ' (' + label + ')...';
   updateJSON('/api/v1/admin/dashboard-policies', 'POST', body).then(function (data) {

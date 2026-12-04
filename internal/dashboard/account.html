@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-usage-visible="{{USAGE_VISIBLE}}" data-keys-allowed="{{KEYS_ALLOWED}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -11,6 +11,9 @@
       var params = new URLSearchParams(location.search);
       if (params.get('tab') === 'keys' || params.get('first') === '1') {
         document.documentElement.classList.add('preload-keys');
+      }
+      if (document.documentElement.getAttribute('data-usage-visible') === 'false') {
+        document.title = 'API keys — EnMaaS';
       }
     } catch (e) {}
   })();
@@ -201,6 +204,20 @@
   html.preload-keys #view-keys{display:block!important}
   html.preload-keys #tab-usage{color:var(--t2);background:none}
   html.preload-keys #tab-keys{color:var(--t);background:#22262c}
+  /* Usage-hidden accounts keep the API-key surface (the gateway works even
+     when the usage dashboard is not available in their region). */
+  html[data-usage-visible="false"] #tab-usage,
+  html[data-usage-visible="false"] #nav-org,
+  html[data-usage-visible="false"] #nav-team,
+  html[data-usage-visible="false"] #nav-routing,
+  html[data-usage-visible="false"] #nav-admin,
+  html[data-usage-visible="false"] #view-usage,
+  html[data-usage-visible="false"] .scope-note{display:none!important}
+  html[data-usage-visible="false"] #view-keys{display:block!important}
+  html[data-usage-visible="false"] #tab-keys{color:var(--t);background:#22262c}
+  html[data-usage-visible="false"] #pricing-open{display:none!important}
+  html[data-usage-visible="false"][data-keys-allowed="false"] #view-keys,
+  html[data-usage-visible="false"][data-keys-allowed="false"] #tab-keys{display:none!important}
   @media(max-width:900px){.kpis{grid-template-columns:repeat(2,1fr)}.grid2{grid-template-columns:1fr}}
   @media(max-width:640px){.pg{padding:18px 14px 60px}.appbar{top:8px;padding:10px 14px;gap:10px}.identity{display:none}.kpis{grid-template-columns:1fr}}
 </style>
@@ -548,7 +565,7 @@
 
 <script>
 (function () {
-  var state = {tab:'usage', admin:false, keysAllowed:true, range:'mtd', from:'', to:'', keys:[], models:[], overview:null, revokeId:'', animateUsage:true, modelMetric:'cost', splitMetric:'cost', tableSort:{key:'cost',dir:'desc'}, timeline:[], tlMetric:'tokens'};
+  var state = {tab:'usage', admin:false, keysAllowed:true, usageVisible: document.documentElement.getAttribute('data-usage-visible') !== 'false', range:'mtd', from:'', to:'', keys:[], models:[], overview:null, revokeId:'', animateUsage:true, modelMetric:'cost', splitMetric:'cost', tableSort:{key:'cost',dir:'desc'}, timeline:[], tlMetric:'tokens'};
   var COLORS = ['#4da0f8','#eba830','#a88cf8','#38d4c2','#e8554e','#f778ba','#b8d94a','#6e7bf2','#b07a48','#ff8c69','#79c0ff','#d2a8ff','#56d4dd','#e3b341','#8090a8'];
   var selfTlChart = null;
 
@@ -614,7 +631,11 @@
 
   /* ---------------- tabs ---------------- */
   function setTab(tab, push){
+    if(!state.usageVisible) tab = 'keys';
     state.tab = tab === 'keys' && state.keysAllowed ? 'keys' : 'usage';
+    // Both surfaces unavailable (no group claims): keep the usage view hidden
+    // and let the reauth banner explain what is missing.
+    if(!state.usageVisible && !state.keysAllowed) state.tab = 'usage';
     $('tab-usage').className = 'tab' + (state.tab==='usage'?' on':'');
     $('tab-keys').className = 'tab' + (state.tab==='keys'?' on':'');
     $('view-usage').className = state.tab==='usage' ? '' : 'hidden';
@@ -625,7 +646,7 @@
       history.replaceState(null,'',url.pathname+url.search);
     }
     if(state.tab==='keys') loadKeys();
-    if(state.tab==='usage') { state.animateUsage=true; loadUsage(); }
+    if(state.tab==='usage' && state.usageVisible) { state.animateUsage=true; loadUsage(); }
   }
   $('tab-usage').onclick=function(){ setTab('usage'); };
   $('tab-keys').onclick=function(){ setTab('keys'); };
@@ -670,9 +691,20 @@
       // Workspace links mirror the role-gated tabs on every other page:
       // everyone has this personal page; managers get My team; admins get
       // the org-wide usage page; super admins also get the operator pages.
-      var groupCount = (d.groups || []).length;
-      var requiresGroups = d.deploymentMode !== 'standalone';
-      state.keysAllowed = !requiresGroups || groupCount > 0;
+      // Prefer the server verdict; fall back to the old client derivation
+      // during a rolling deployment where whoami predates keysAllowed.
+      state.keysAllowed = d.keysAllowed !== undefined
+        ? !!d.keysAllowed
+        : (d.deploymentMode === 'standalone' || (d.groups || []).length > 0);
+      document.documentElement.setAttribute('data-keys-allowed', state.keysAllowed ? 'true' : 'false');
+      state.usageVisible = d.usageVisible !== false;
+      if(!state.usageVisible){
+        $('tab-usage').style.display='none';
+        document.title='API keys — EnMaaS';
+      } else {
+        $('tab-usage').style.display='';
+        document.title='My usage — EnMaaS';
+      }
       if(!state.keysAllowed){
         // Session predates the groups scope (or the user has no groups):
         // hide the keys surface and ask for a fresh SSO login.
@@ -687,18 +719,20 @@
         }
         if(state.tab==='keys') setTab('usage', false);
       }
-      if(d.isManager || d.isSuperAdmin) $('nav-team').style.display='';
-      if(d.isAdmin || d.isSuperAdmin) $('nav-org').style.display='';
-      if(d.isSuperAdmin){
-        $('nav-routing').style.display='';
-        $('nav-admin').style.display='';
+      if(state.usageVisible){
+        if(d.isManager || d.isSuperAdmin) $('nav-team').style.display='';
+        if(d.isAdmin || d.isSuperAdmin) $('nav-org').style.display='';
+        if(d.isSuperAdmin){
+          $('nav-routing').style.display='';
+          $('nav-admin').style.display='';
+        }
       }
-      if(state.keysAllowed && params && (params.get('tab')==='keys'||params.get('first')==='1')) setTab('keys', false);
     }).catch(function(){});
   }
 
   /* ---------------- usage ---------------- */
   function loadUsage(){
+    if(!state.usageVisible) return;
     $('usage-sub').textContent = rangeLabel() + ' · updated ' + new Date().toLocaleTimeString();
     api('/api/v1/me/usage/summary?'+rangeQuery()).then(function(d){
       state.overview = d.overview || {};
@@ -1211,9 +1245,12 @@
       state.range=initialRange; $('range').value=initialRange;
     }
   }
-  loadWho();
-  setTab((params.get('tab')==='keys'||params.get('first')==='1')?'keys':'usage', false);
-  document.documentElement.classList.remove('preload-keys');
+  loadWho().then(function(){
+    setTab((params.get('tab')==='keys'||params.get('first')==='1')?'keys':'usage', false);
+    // Keep the preload class until the intended tab is selected, otherwise a
+    // ?tab=keys visitor sees the usage view flash while whoami resolves.
+    document.documentElement.classList.remove('preload-keys');
+  });
 })();
 </script>
 </body>

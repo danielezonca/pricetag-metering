@@ -30,6 +30,14 @@ type KeysHandler struct {
 	cfg       config.Config
 	store     *storage.Store
 	client    *http.Client
+	// dashboardGate reports whether usage views are visible; whoami exposes
+	// that so the key-only account page can hide usage without a second call.
+	dashboardGate *DashboardCountryGate
+}
+
+// SetDashboardGate wires the usage-visibility policy into whoami.
+func (h *KeysHandler) SetDashboardGate(g *DashboardCountryGate) {
+	h.dashboardGate = g
 }
 
 func NewKeysHandler(k8sClient *k8s.Client, cfg config.Config, store *storage.Store) *KeysHandler {
@@ -179,12 +187,22 @@ func (h *KeysHandler) HandleWhoAmI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
+	usageVisible := true
+	if h.dashboardGate != nil {
+		usageVisible = h.dashboardGate.Visible(r.Context(), r)
+	}
+	keysAllowed := true
+	if !h.cfg.StandaloneManagement() {
+		keysAllowed = len(NormalizeGroups(groups)) > 0
+	}
 	resp := map[string]any{
 		"user":              user,
 		"groups":            groups,
+		"usageVisible":      usageVisible,
 		"isAdmin":           IsPartnerAdmin(r.Context(), h.cfg, h.store, r),
 		"isSuperAdmin":      IsPartnerSuperAdmin(r.Context(), h.cfg, h.store, r),
 		"keyServiceEnabled": h.cfg.KeyService.Enabled(),
+		"keysAllowed":       keysAllowed,
 		"deploymentMode":    deploymentModeName(h.cfg.DeploymentMode),
 		"ssoEnabled":        h.cfg.OIDC.Enabled,
 		"impersonating":     impersonating,
@@ -208,10 +226,16 @@ func (h *KeysHandler) HandleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		// Quota carrier (additive): the dashboard's over-limit popup/banner
 		// renders straight off this — no extra round-trip on boot. A quota
 		// lookup failure degrades the banner away, not the whole whoami.
-		if q, err := h.store.GetQuotaView(r.Context(), user, false); err == nil {
-			resp["quota"] = q
-		} else {
-			slog.Error("quota view lookup failed", "user", user, "error", err)
+		// A usage-hidden person gets no quota payload: key management does not
+		// need it, and the usage pages are not available to them.
+		if usageVisible {
+			if q, err := h.store.GetQuotaView(r.Context(), user, false); err == nil {
+				resp["quota"] = q
+			} else {
+				// Do not log the session username: it comes from the identity
+				// header and CodeQL flags it as sensitive request data.
+				slog.Error("quota view lookup failed", "error", err)
+			}
 		}
 	}
 	// githubId backs the redesigned user dashboard's avatar; only available
