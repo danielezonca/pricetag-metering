@@ -14,10 +14,7 @@ on:
 permissions: {}
 
 jobs:
-  # Build per commit so a burst of main pushes cannot drop an intermediate SHA
-  # image; only :main promotion is serialized per ref. Duplicate runs for the
-  # same commit queue rather than cancel so each can independently validate,
-  # scan, and produce its own release evidence.
+  # Build every commit; only :main promotion is serialized per ref.
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -109,9 +106,7 @@ jobs:
 
       - name: Set up buildx builder
         run: |
-          # The default docker driver cannot write a file archive. Use a
-          # container driver so the exporter can support dest and
-          # rewrite-timestamp together.
+          # The docker-container driver is required for file-destination exports.
           docker buildx create --name pricetag-builder --driver docker-container --use
           docker buildx inspect --bootstrap
 
@@ -120,15 +115,9 @@ jobs:
         env:
           SOURCE_DATE_EPOCH: ${{ steps.revision.outputs.epoch }}
         run: |
-          # Buildx provenance/SBOM attestations change containerimage.digest on
-          # every build and would break immutable-SHA reruns. The signed
-          # attestations below are the release evidence. Pin the commit
-          # timestamp and rewrite exported layer timestamps so rebuilding the
-          # same commit resumes the same digest.
-          #
-          # Use a file destination: `type=docker` with the default unpack path
-          # conflicts with rewrite-timestamp on current buildx. The exported
-          # Docker archive is loaded explicitly afterward.
+          # Disable buildx attestations and pin timestamps for stable rebuild
+          # digests. A file destination avoids the docker exporter's
+          # rewrite-timestamp/unpack conflict.
           image_archive="$RUNNER_TEMP/metering-image.tar"
           docker buildx build \
             --output "type=docker,dest=$image_archive,rewrite-timestamp=true" \
@@ -327,8 +316,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs['dry-run'] == false)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # Only one :main move at a time; a queued promotion that is no longer the
-    # tip skips in "Check main is still the run commit".
+    # Only one :main move at a time; stale promotions skip.
     concurrency:
       group: publish-promote-${{ github.ref }}
       cancel-in-progress: false
@@ -337,8 +325,7 @@ jobs:
       contents: read
       actions: write
     steps:
-      # Pin to the exact commit that produced the verified digest so the
-      # promotion script cannot come from a later force-push.
+      # Pin to the exact commit that produced the verified digest.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -384,9 +371,8 @@ jobs:
           REGISTRY_TOKEN: ${{ secrets.QUAY_PROMOTE_TOKEN }}
         run: python3 scripts/promote_image.py
 
-      # The per-ref concurrency group serializes promotions; this check fails
-      # closed if an external merge lands during the registry write. The next
-      # queued promotion for the newer tip is responsible for correcting :main.
+      # Fail closed if main advances during the registry write; the next
+      # queued promotion for the newer tip corrects :main.
       - name: Verify main did not advance during promotion
         if: steps.main-check.outputs.stale != 'true'
         env:
