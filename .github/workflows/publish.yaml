@@ -107,6 +107,14 @@ jobs:
             fi
           done
 
+      - name: Set up buildx builder
+        run: |
+          # The default docker driver cannot write a file archive. Use a
+          # container driver so the exporter can support dest and
+          # rewrite-timestamp together.
+          docker buildx create --name pricetag-builder --driver docker-container --use
+          docker buildx inspect --bootstrap
+
       - name: Build image
         id: build
         env:

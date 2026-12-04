@@ -222,6 +222,12 @@ class PublishWorkflowTests(unittest.TestCase):
         self.assertIn(["load", "--input", archive], invocations)
         self.assertIn(["image", "inspect", self.ref()], invocations)
 
+    def test_build_uses_container_driver_for_file_export(self):
+        steps = {step.get("name"): step for step in self.workflow["jobs"]["build"]["steps"]}
+        setup = steps["Set up buildx builder"]["run"]
+        self.assertIn("--driver docker-container", setup)
+        self.assertIn("docker buildx inspect --bootstrap", setup)
+
     def test_registry_credentials_are_loaded_only_on_main(self):
         steps = {step.get("name"): step for step in self.workflow["jobs"]["build"]["steps"]}
         for name in ["Check publish credentials", "Log in to Quay", "Check immutable tags"]:

@@ -116,7 +116,8 @@ The `build` job is keyed by commit and the `promote` job by ref, so a burst of
 main pushes cannot drop an intermediate image.
 
 1. Build the image from digest-pinned base indexes and record its manifest
-   digest. Set `SOURCE_DATE_EPOCH` to the commit timestamp, export a Docker
+   digest. Use a `docker-container` buildx driver so file destinations are
+   supported, set `SOURCE_DATE_EPOCH` to the commit timestamp, export a Docker
    archive with `type=docker,dest=...` and `rewrite-timestamp=true`, and
    disable buildx provenance/SBOM metadata so rebuilding the same commit
    produces the same digest. Load the archive into Docker, generate its SPDX
@@ -331,7 +332,7 @@ for activation, not a completed setting change claimed by this PR.
 | Rebuild digests changed because of BuildKit attestations | `docker buildx build` uses `--provenance=false --sbom=false`; the build-step regression test asserts both flags and the metadata digest output. |
 | Per-ref concurrency dropped main commits | The build job is keyed by commit SHA; promotion is keyed by ref. Every main commit keeps its immutable SHA image, and stale promotions skip with a notice instead of overwriting a newer `:main`. |
 | Digest hashing via command substitution stripped trailing newlines | Raw manifests are written to files and hashed in place; a regression test hashes a manifest with a trailing newline. |
-| Build step was untested because Docker was stubbed | The fake Docker now handles `buildx build` with an exported archive and `--metadata-file`, plus `docker load` and image inspection. A regression test asserts `containerimage.digest` extraction, digest validation, the file-destination exporter, and the build flags. |
+| Build step was untested because Docker was stubbed | The fake Docker now handles `buildx build` with an exported archive and `--metadata-file`, plus `docker load` and image inspection. Regression tests assert `containerimage.digest` extraction, digest validation, the file-destination exporter, the container buildx driver, and the build flags. |
 | Attestation storage wording was ambiguous | Docs now state that `actions/attest` creates GitHub attestation records, while `create-storage-record: false` suppresses artifact-metadata storage records and `push-to-registry: false` suppresses Quay referrers; verification uses downloaded bundles for offline checks and can also use GitHub-backed lookup. |
 | Dependency claim did not match the diff | Wording now says the `go-jose/v4` and `x/net` upgrades are already on `main`; this PR's diff is workflow, tests, and documentation only. |
 | PyYAML was version-pinned but not hash-pinned | The workflow test environment installs the pinned manylinux wheel with `--require-hashes` and its SHA-256. |
