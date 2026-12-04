@@ -359,6 +359,9 @@ for activation, not a completed setting change claimed by this PR.
 | Build credentials were available to non-main dry runs | Credential checks, registry login, and SHA-tag checks now run only on `refs/heads/main`. |
 | Build robot can write `main` because Quay grants are repository-scoped | Build credentials are limited to protected `main`; full tag-level isolation requires a separate build repository, which is outside this workflow change. |
 | Rebuild timestamps changed the digest | `SOURCE_DATE_EPOCH` is pinned to the commit timestamp, the Docker exporter writes a file destination with `rewrite-timestamp=true`, and buildx provenance/SBOM metadata is disabled, so a rerun can resume the same SHA tag. `SOURCE_DATE_EPOCH` is not passed as an unused Docker build arg. |
+| Docker exporter rejected `rewrite-timestamp` with its default unpack path | The build writes a Docker archive to an explicit `dest` and loads it explicitly. A `docker-container` builder provides the file-destination exporter. |
+| Real digest stability was unproven | A no-cache two-build GitHub Actions run exported and loaded the same commit twice; both manifest digests were identical. |
+| Required reviewers contradicted automatic main promotion | The repository currently has no `release` environment protection rules. The guide creates the `release` environment without required reviewers; adding reviewers would make promotion manual. |
 
 ## Validate workflow changes
 
@@ -387,5 +390,7 @@ post-promotion ref advance, idempotent `:main` skip, SHA-tag mismatch, missing
 registry digest headers, HTTPS enforcement, invalid verified digests,
 registry-digest extraction, archive export/load, build flag checks, and manifest
 rewrites. They do not establish real Quay write permission or registry policy
-configuration. A real two-build dry run compared the exported manifest digests;
-the workflow tests themselves do not rebuild the image.
+configuration. A real GitHub Actions two-build run built the same commit twice
+with `--no-cache`, exported and loaded each archive, and compared the manifest
+digests; both were identical. The workflow tests themselves do not rebuild the
+image.
