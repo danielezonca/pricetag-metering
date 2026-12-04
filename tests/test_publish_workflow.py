@@ -189,6 +189,7 @@ class PublishWorkflowTests(unittest.TestCase):
         self.assertIn("digest=" + digest, self.output.read_text())
 
     def test_build_disables_buildx_attestations_and_records_digest(self):
+        self.env["SOURCE_DATE_EPOCH"] = "1700000000"
         result = self.run_step("Build image")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("digest=" + DIGEST, self.output.read_text())
@@ -196,6 +197,32 @@ class PublishWorkflowTests(unittest.TestCase):
         self.assertIn("--provenance=false", args)
         self.assertIn("--sbom=false", args)
         self.assertEqual(args[args.index("--platform") + 1], "linux/amd64")
+        self.assertEqual(
+            args[args.index("--output") + 1],
+            "type=docker,rewrite-timestamp=true",
+        )
+        self.assertEqual(
+            args[args.index("--build-arg") + 1],
+            "SOURCE_DATE_EPOCH=1700000000",
+        )
+
+    def test_registry_credentials_are_loaded_only_on_main(self):
+        steps = {step.get("name"): step for step in self.workflow["jobs"]["build"]["steps"]}
+        for name in ["Check publish credentials", "Log in to Quay", "Check immutable tags"]:
+            self.assertEqual(steps[name].get("if"), "github.ref == 'refs/heads/main'")
+        self.assertIn("Read commit timestamp", steps)
+        self.assertEqual(
+            steps["Build image"]["env"]["SOURCE_DATE_EPOCH"],
+            "${{ steps.revision.outputs.epoch }}",
+        )
+
+    def test_non_main_dry_run_does_not_claim_registry_credentials(self):
+        self.env.update(GITHUB_REF="refs/heads/feature", DRY_RUN="true")
+        result = self.run_step("Record dry-run outcome")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        summary = self.summary.read_text()
+        self.assertIn("credentials were not loaded", summary)
+        self.assertNotIn("logged in to the registry", summary)
 
     def test_build_rejects_invalid_metadata_digest(self):
         self.env["BUILT_DIGEST"] = "not-a-digest"

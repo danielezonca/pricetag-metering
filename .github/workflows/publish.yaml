@@ -74,6 +74,10 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Read commit timestamp
+        id: revision
+        run: echo "epoch=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
+
       - name: Check formatting
         run: |
           unformatted="$(gofmt -l .)"
@@ -90,6 +94,7 @@ jobs:
         run: go test ./...
 
       - name: Check publish credentials
+        if: github.ref == 'refs/heads/main'
         env:
           QUAY_ORG_USERNAME: ${{ secrets.QUAY_ORG_USERNAME }}
           QUAY_ORG_TOKEN: ${{ secrets.QUAY_ORG_TOKEN }}
@@ -104,14 +109,19 @@ jobs:
 
       - name: Build image
         id: build
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.revision.outputs.epoch }}
         run: |
           # Buildx provenance/SBOM attestations change containerimage.digest on
           # every build and would break immutable-SHA reruns. The signed
-          # attestations below are the release evidence.
-          docker buildx build --load \
+          # attestations below are the release evidence. Pin the commit
+          # timestamp so rebuilding the same commit resumes the same digest.
+          docker buildx build \
+            --output type=docker,rewrite-timestamp=true \
             --platform linux/amd64 \
             --provenance=false \
             --sbom=false \
+            --build-arg SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$GITHUB_SHA" \
@@ -142,6 +152,7 @@ jobs:
             --exit-code 1 --format json --output "$RUNNER_TEMP/metering.vulnerabilities.json"
 
       - name: Log in to Quay
+        if: github.ref == 'refs/heads/main'
         env:
           QUAY_ORG_USERNAME: ${{ secrets.QUAY_ORG_USERNAME }}
           QUAY_ORG_TOKEN: ${{ secrets.QUAY_ORG_TOKEN }}
@@ -152,6 +163,7 @@ jobs:
 
       - name: Check immutable tags
         id: immutable
+        if: github.ref == 'refs/heads/main'
         env:
           BUILT_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
@@ -263,10 +275,16 @@ jobs:
           {
             echo "### Publish dry run"
             echo ""
-            echo "Checked the publish credentials, ran tests, built and scanned"
-            echo "the image, generated its SBOM, and logged in to the registry. Nothing was"
-            echo "published. Authentication was checked; repository write permission"
-            echo "was not tested. Read-only robot credentials can pass this dry run."
+            echo "Ran tests, built and scanned the image, and generated its SBOM."
+            if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+              echo "Checked the publish credentials and logged in to the registry."
+              echo "Authentication was checked; repository write permission was not"
+              echo "tested. Read-only robot credentials can pass this dry run."
+            else
+              echo "Registry credentials were not loaded because this dry run was"
+              echo "not dispatched on main."
+            fi
+            echo "Nothing was published."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Retain release security evidence

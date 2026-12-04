@@ -13,11 +13,17 @@ requires a separate PR coordinating `METERING_IMAGE_REPOSITORY`,
 
 ## Credentials and registry controls
 
-The workflow uses a Quay robot with repository-scoped **write** access:
+The workflow uses Quay robots with repository-scoped **write** access:
 
-| Repository | GitHub Actions secrets |
+| Repository / scope | GitHub Actions secrets |
 | --- | --- |
-| `quay.io/redhat-et/pricetag-metering` | `QUAY_ORG_USERNAME`, `QUAY_ORG_TOKEN` |
+| `quay.io/redhat-et/pricetag-metering` (build) | `QUAY_ORG_USERNAME`, `QUAY_ORG_TOKEN` |
+| `release` environment (promotion) | `QUAY_PROMOTE_USERNAME`, `QUAY_PROMOTE_TOKEN` |
+
+Quay robot permissions are repository-scoped, not tag-scoped, so the build
+robot can also write `main`. The build credentials are loaded only on protected
+`main`; non-main dry runs do not receive them. Full tag-level isolation would
+require publishing builds to a separate repository.
 
 Before enabling publication, a repository administrator must confirm the
 robot's write permission in Quay. Restrict that robot to the corresponding
@@ -49,6 +55,18 @@ remains mutable. HTTP 403 from the management API is not evidence that a policy
 exists or is absent. Docker robot credentials and registry login do not confer
 Quay management-API OAuth access.
 
+Before activation, verify conditional tag updates with the promotion robot:
+
+1. An authenticated manifest `GET` for `main` returns a strong `ETag`.
+2. A controlled replacement of `main` with a different digest succeeds with
+   that `ETag`, and a retry using the now-stale `ETag` is rejected (for example
+   with HTTP 412). Restore the original `main` digest and verify it afterward.
+
+If Quay does not return a strong `ETag` or does not enforce `If-Match`, do not
+activate publishing. Implement a supported conditional-write mechanism first;
+`scripts/promote_image.py` intentionally refuses an unconditional overwrite of
+an existing tag.
+
 After recording that verification in the release/change record, a maintainer
 can activate publication using their existing authenticated GitHub CLI:
 
@@ -70,12 +88,13 @@ even if a commit changes the promotion script.
 
 ## Manual dispatch and dry runs
 
-Manual dispatch defaults to `dry-run=true`. A dry run checks secret presence,
-formatting, vetting, tests with PostgreSQL, an AMD64 image build, registry login,
-an SPDX SBOM, the vulnerability gate, and existing SHA-tag compatibility. It
-publishes no images or signed attestations and may run on a non-main ref.
-`dry-run=false` requires `refs/heads/main`; another ref fails explicitly before
-checkout or publication.
+Manual dispatch defaults to `dry-run=true`. A main dry run checks secret
+presence, formatting, vetting, tests with PostgreSQL, an AMD64 image build,
+registry login, an SPDX SBOM, the vulnerability gate, and existing SHA-tag
+compatibility. A non-main dry run runs the same build and scan but skips
+registry credentials, login, and SHA-tag checks. Dry runs publish no images or
+signed attestations. `dry-run=false` requires `refs/heads/main`; another ref
+fails explicitly before checkout or publication.
 
 **A successful dry run does not prove repository write permission.** A read-only
 robot can authenticate and pass a dry run. Verify the permission in Quay before
@@ -94,7 +113,10 @@ The `build` job is keyed by commit and the `promote` job by ref, so a burst of
 main pushes cannot drop an intermediate image.
 
 1. Build the image from digest-pinned base indexes and record its manifest
-   digest. Export that loaded image to an archive, generate its SPDX SBOM, and
+   digest. Set `SOURCE_DATE_EPOCH` to the commit timestamp, use the docker
+   exporter's `rewrite-timestamp=true`, and disable buildx provenance/SBOM
+   metadata so rebuilding the same commit produces the same digest. Export that
+   loaded image to an archive, generate its SPDX SBOM, and
    scan the same archive. Fail on scanner/database errors or fixable HIGH or
    CRITICAL vulnerabilities before any image push. Unfixed vulnerabilities are
    outside this gate; this is not a claim that the image has no vulnerabilities.
@@ -140,12 +162,12 @@ queued. A queued promotion that is no longer the main tip skips instead of
 overwriting a newer release. This preserves the promise that every main commit
 gets an immutable SHA image without promising that every commit moves `:main`.
 
-Registry updates are not atomic with respect to other writers. The promotion
-script sends `If-Match`/`If-None-Match` when a strong ETag is available and
-verifies the final digest, but Quay does not document conditional manifest
-writes, so an external writer can still change `main` between the read and the
-write. The promotion job is serialized per ref and requires a strong ETag for
-an existing tag, and it re-checks the GitHub `main` ref after the write. A merge
+Registry updates are not atomic with respect to other writers. For an existing
+tag the promotion script requires a strong ETag and sends `If-Match`; when
+creating `main` it sends `If-None-Match: *`. It verifies the final digest. The
+activation check requires Quay to enforce these preconditions; if it does not,
+publishing must not be activated. The promotion job is serialized per ref and
+re-checks the GitHub `main` ref after the write. A merge
 that landed during promotion fails the run and dispatches a new run for current
 main instead of leaving `:main` stale. Restricted writers, the protected
 environment, repository policy, and the final verification are the remaining
@@ -325,6 +347,10 @@ for activation, not a completed setting change claimed by this PR.
 | Promotion secrets were exposed to repo code without an approval gate | The promote job runs under the protected `release` environment and uses separate `QUAY_PROMOTE_*` environment secrets. |
 | A raced newer main could be left without a promotion run | A post-write ref advance dispatches a non-dry-run publication run for current main. |
 | Conditional writes were best-effort without a strong ETag | An existing tag is never overwritten without a strong ETag `If-Match`; the script fails instead. |
+| Quay might not enforce conditional tag writes | Activation now requires an authenticated `main` manifest GET to return a strong `ETag` and a controlled replacement to reject a stale `If-Match`; the script still refuses unconditional overwrites. |
+| Build credentials were available to non-main dry runs | Credential checks, registry login, and SHA-tag checks now run only on `refs/heads/main`. |
+| Build robot can write `main` because Quay grants are repository-scoped | Build credentials are limited to protected `main`; full tag-level isolation requires a separate build repository, which is outside this workflow change. |
+| Rebuild timestamps changed the digest | `SOURCE_DATE_EPOCH` is pinned to the commit timestamp, the docker exporter rewrites layer timestamps, and buildx provenance/SBOM metadata is disabled, so a rerun can resume the same SHA tag. |
 
 ## Validate workflow changes
 
