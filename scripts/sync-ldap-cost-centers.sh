@@ -19,7 +19,7 @@
 #   LDAP mail                  -> tags.email
 #   LDAP givenName             -> tags.first_name
 #   LDAP sn                    -> tags.last_name
-#   LDAP co / c                -> tags.country
+#   LDAP c                     -> tags.country (ISO alpha-2)
 #   LDAP uid                   -> tags.kerberos_id
 #   LDAP rhatCostCenter        -> tags.cost_center
 #   LDAP rhatCostCenterDesc    -> tags.cost_center_description
@@ -214,7 +214,7 @@ if [[ -z "$LDIF_INPUT" ]]; then
   command -v ldapsearch >/dev/null || die "ldapsearch is required"
   [[ -r "$LDAP_PASSWORD_FILE" ]] || die "LDAP password file is missing or unreadable: $LDAP_PASSWORD_FILE"
   [[ -r "$LDAP_CA_CERT" ]] || die "LDAP CA file is missing or unreadable: $LDAP_CA_CERT"
-  mode="$(stat -f '%Lp' "$LDAP_PASSWORD_FILE" 2>/dev/null || stat -c '%a' "$LDAP_PASSWORD_FILE")"
+  mode="$(stat -c '%a' "$LDAP_PASSWORD_FILE" 2>/dev/null || stat -f '%Lp' "$LDAP_PASSWORD_FILE")"
   if [[ "$mode" != "600" && "$mode" != "400" ]]; then
     die "LDAP password file must be mode 600 (or 400), got $mode: $LDAP_PASSWORD_FILE"
   fi
@@ -332,7 +332,7 @@ FIELD_ATTRS = {
     "email": "mail",
     "first_name": "givenName",
     "last_name": "sn",
-    "country": "co",
+    "country": "c",
     "kerberos_id": "uid",
     "cost_center": "rhatCostCenter",
     "cost_center_description": "rhatCostCenterDesc",
@@ -469,8 +469,6 @@ for uid, record in records:
             continue
         attr = FIELD_ATTRS[field]
         value = clean(first(record, attr))
-        if not value and field == "country":
-            value = clean(first(record, "c"))
         if not value and field == "job_title":
             value = clean(first(record, "title"))
         if not value:

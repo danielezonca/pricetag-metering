@@ -27,7 +27,7 @@ CSV snapshot and a generated rollback SQL file under the output directory.
 | `rhatUUID` | `user_id` (match key) |
 | `mail` | `tags.email` (opt-in; unique-email conflicts are skipped) |
 | `givenName` / `sn` | `tags.first_name` / `tags.last_name` |
-| `co` or `c` | `tags.country` |
+| `c` (ISO alpha-2) | `tags.country` (alpha-2 for policy matching) |
 | `uid` | `tags.kerberos_id` (opt-in) |
 | `rhatCostCenter` | `tags.cost_center` |
 | `rhatCostCenterDesc` | `tags.cost_center_description` |

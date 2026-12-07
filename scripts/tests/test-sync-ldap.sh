@@ -17,7 +17,7 @@ cleanup() { rm -rf "$tmp"; }
 trap cleanup EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
-file_mode() { stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1"; }
+file_mode() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
 
 desc='Cost Center With A Very Long Name That Wraps Across Lines'
 b64="$(printf '%s' "$desc" | base64 | tr -d '\n')"
@@ -31,7 +31,8 @@ uid: alice
 mail: alice@example.com
 givenName: Alice
 sn: Example
-co: US
+c: US
+co: USA
 rhatCostCenter: CC-123
 rhatCostCenterDesc:: $part1
  $part2
@@ -86,6 +87,8 @@ main_sql="$(find "$tmp/out" -name '*.sql' ! -name '*.backup.sql' | head -1)"
 
 grep -Fq "$desc" "$csv" || fail "folded base64 value was not decoded before unfolding"
 grep -Fq 'Platform Engineering' "$csv" || fail "organization missing from CSV"
+grep -Fq 'US' "$csv" || fail "alpha-2 country missing from CSV"
+if grep -Fq 'USA' "$csv"; then fail "alpha-3 country was written instead of alpha-2"; fi
 grep -Fq '22222222-2222-2222-2222-222222222222' "$csv" || fail "manager UUID missing from CSV"
 grep -q 'manager_user_id' "$main_sql" || fail "manager_user_id is not updated"
 grep -q '_ldap_manager_stubs' "$main_sql" || fail "missing manager stub provisioning"
