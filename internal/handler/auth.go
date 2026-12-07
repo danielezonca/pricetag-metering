@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -9,6 +10,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -26,6 +29,10 @@ import (
 const (
 	cookieName   = "metering_session"
 	cookieMaxAge = 7 * 24 * time.Hour
+	// Bound decompression of an authenticated session cookie.
+	sessionPayloadLimit = 64 << 10
+	sessionCookieLimit  = 4096
+	sessionCookieWarnAt = 3800
 
 	// realUserHeader carries the true session identity while an admin is
 	// "viewing as" another user, so the UI can render a banner and the
@@ -143,7 +150,7 @@ func (h *AuthHandler) verify(data []byte, sig string) bool {
 	return hmac.Equal([]byte(expected), []byte(sig))
 }
 
-func (h *AuthHandler) setCookie(w http.ResponseWriter, username string, groups []string, as, method string) {
+func (h *AuthHandler) setCookie(w http.ResponseWriter, username string, groups []string, as, method string) bool {
 	payload := sessionPayload{
 		Username: username,
 		Groups:   groups,
@@ -151,9 +158,32 @@ func (h *AuthHandler) setCookie(w http.ResponseWriter, username string, groups [
 		Method:   method,
 		Exp:      time.Now().Add(cookieMaxAge).Unix(),
 	}
-	data, _ := json.Marshal(payload)
+	data, err := json.Marshal(payload)
+	if err != nil {
+		slog.Error("session payload encoding failed", "username", username, "groups", len(groups), "error", err)
+		return false
+	}
+	// Corporate directory group membership can exceed the browser's roughly
+	// 4 KiB per-cookie limit. Compress every new payload; readCookie accepts
+	// legacy uncompressed cookies until they expire.
+	data, err = compressSessionPayload(data)
+	if err != nil {
+		slog.Error("session payload compression failed", "username", username, "groups", len(groups), "error", err)
+		return false
+	}
+	compressed := true
 	sig := h.sign(data)
 	value := base64.RawURLEncoding.EncodeToString(data) + "." + sig
+	size := len(cookieName) + 1 + len(value)
+	if size >= sessionCookieWarnAt {
+		slog.Warn("session cookie near browser size limit", "cookie", cookieName, "bytes", size,
+			"username", username, "groups", len(groups), "compressed", compressed)
+	}
+	if size > sessionCookieLimit {
+		slog.Error("session cookie exceeds browser size limit", "cookie", cookieName, "bytes", size,
+			"username", username, "groups", len(groups), "compressed", compressed)
+		return false
+	}
 
 	http.SetCookie(w, &http.Cookie{
 		Name:     cookieName,
@@ -164,6 +194,7 @@ func (h *AuthHandler) setCookie(w http.ResponseWriter, username string, groups [
 		Secure:   h.cfg.SessionCookieSecure,
 		SameSite: http.SameSiteLaxMode,
 	})
+	return true
 }
 
 func (h *AuthHandler) readCookie(r *http.Request) *sessionPayload {
@@ -182,6 +213,10 @@ func (h *AuthHandler) readCookie(r *http.Request) *sessionPayload {
 	if !h.verify(data, parts[1]) {
 		return nil
 	}
+	data, err = decompressSessionPayload(data)
+	if err != nil {
+		return nil
+	}
 	var payload sessionPayload
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return nil
@@ -190,6 +225,41 @@ func (h *AuthHandler) readCookie(r *http.Request) *sessionPayload {
 		return nil
 	}
 	return &payload
+}
+
+func compressSessionPayload(data []byte) ([]byte, error) {
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	if _, err := writer.Write(data); err != nil {
+		return nil, err
+	}
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	return compressed.Bytes(), nil
+}
+
+func decompressSessionPayload(data []byte) ([]byte, error) {
+	// Cookies issued before compression contain JSON directly.
+	if len(data) < 2 || data[0] != 0x1f || data[1] != 0x8b {
+		return data, nil
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	decompressed, readErr := io.ReadAll(io.LimitReader(reader, sessionPayloadLimit+1))
+	closeErr := reader.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	if len(decompressed) > sessionPayloadLimit {
+		return nil, fmt.Errorf("session payload exceeds %d bytes", sessionPayloadLimit)
+	}
+	return decompressed, nil
 }
 
 func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
@@ -313,7 +383,10 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	slog.Info("user logged in", "username", result.Username)
-	h.setCookie(w, result.Username, result.Groups, "", "api_key")
+	if !h.setCookie(w, result.Username, result.Groups, "", "api_key") {
+		http.Error(w, "login session is too large; contact the administrator", http.StatusInternalServerError)
+		return
+	}
 	http.Redirect(w, r, h.loginDestination(r, result.Username), http.StatusFound)
 }
 
@@ -369,7 +442,10 @@ func (h *AuthHandler) HandleImpersonate(w http.ResponseWriter, r *http.Request) 
 
 	target := strings.TrimSpace(r.URL.Query().Get("as"))
 	if target == "" {
-		h.setCookie(w, session.Username, session.Groups, "", session.Method)
+		if !h.setCookie(w, session.Username, session.Groups, "", session.Method) {
+			http.Error(w, "session is too large; contact the administrator", http.StatusInternalServerError)
+			return
+		}
 		http.Redirect(w, r, "/dashboard", http.StatusFound)
 		return
 	}
@@ -418,7 +494,10 @@ func (h *AuthHandler) HandleImpersonate(w http.ResponseWriter, r *http.Request) 
 		target = canonical
 	}
 	slog.Info("admin viewing as user", "admin", session.Username, "as", target)
-	h.setCookie(w, session.Username, session.Groups, target, session.Method)
+	if !h.setCookie(w, session.Username, session.Groups, target, session.Method) {
+		http.Error(w, "session is too large; contact the administrator", http.StatusInternalServerError)
+		return
+	}
 	// The upstream account page is always personal, including administrator
 	// self-view; never route an impersonated session to organization usage.
 	// ?to= lets the admin land on /manager instead, to see exactly what a

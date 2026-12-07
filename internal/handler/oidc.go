@@ -433,7 +433,10 @@ func (h *AuthHandler) HandleOIDCCallback(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	username = strings.TrimSpace(canonicalLogin)
-	h.setCookie(w, username, claims.Groups, "", "oidc")
+	if !h.setCookie(w, username, claims.Groups, "", "oidc") {
+		http.Error(w, "SSO session is too large; contact the administrator", http.StatusInternalServerError)
+		return
+	}
 	slog.Info("user logged in with OIDC", "username", username)
 	if h.oidcClaimsDebugEnabled() {
 		h.renderOIDCClaims(w, claims, h.loginDestination(r, username), "", rawClaims)

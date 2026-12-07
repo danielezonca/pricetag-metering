@@ -55,6 +55,10 @@ func TestImpersonationStoresCanonicalLogin(t *testing.T) {
 		if err != nil {
 			t.Fatalf("decode session payload: %v", err)
 		}
+		raw, err = decompressSessionPayload(raw)
+		if err != nil {
+			t.Fatalf("decompress session payload: %v", err)
+		}
 		if err := json.Unmarshal(raw, &session); err != nil {
 			t.Fatalf("parse session payload: %v", err)
 		}
