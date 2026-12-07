@@ -90,9 +90,10 @@ func LoadPrices(ctx context.Context) ([]ModelPrice, string) {
 // LiteLLM's catalog does not carry. They run on our own GPUs and are billed
 // at OpenRouter parity — the same per-token rates OpenRouter lists for the
 // equivalent hosted model — so a fair comparison against vendor APIs stays
-// possible and no traffic is silently $0 (GLM being the deliberate
-// exception below). The dashboard identifies hosted traffic by provider
-// (vllm / legacy qwen), not by price, so the savings view keeps working.
+// possible and no traffic is silently $0 (the Curvebender-hosted GLM,
+// DeepSeek, Muse, and Inkling entries below are deliberate exceptions). The
+// dashboard identifies hosted traffic by provider (vllm / legacy qwen), not
+// by price, so the savings view keeps working.
 //
 // Parity snapshot (OpenRouter, per MTok, 2026-09-14):
 //   - qwen/qwen3.8-27b:            in $0.214 · out $2.55 · cache read $0.15
@@ -135,6 +136,9 @@ func LocalPrices() []ModelPrice {
 		// Muse Spark Open on the curvebender cluster, same rationale as GLM
 		// and DeepSeek: hosted via LiteLLM and billed at $0.
 		{Model: "rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4", Provider: "vllm"},
+		// Inkling-2-Small on the curvebender cluster, same rationale as GLM,
+		// DeepSeek, and Muse: internally hosted via LiteLLM, billed at $0.
+		{Model: "rits/thinkingmachines/Inkling-2-Small", Provider: "vllm"},
 	}
 }
 
