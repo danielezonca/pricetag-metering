@@ -335,25 +335,18 @@ func (h *AdminHandler) HandleModels(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer file.Close()
-		if info, err := file.Stat(); err != nil || info.Size() > 1<<20 {
+		if info, err := file.Stat(); err != nil || info.Size() > maxGatewayCatalogBytes {
 			http.Error(w, "gateway catalog too large", 503)
 			return
 		}
-		var configured []struct {
-			ID       string `json:"id"`
-			Model    string `json:"model"`
-			Provider string `json:"provider"`
-		}
-		decoder := json.NewDecoder(io.LimitReader(file, 1<<20))
-		if decoder.Decode(&configured) != nil || decoder.Decode(new(any)) != io.EOF {
+		configured, err := decodeGatewayModels(io.LimitReader(file, maxGatewayCatalogBytes))
+		if err != nil {
 			http.Error(w, "invalid gateway catalog", 503)
 			return
 		}
 		models := []k8s.ModelInfo{}
 		for _, m := range configured {
-			// A blank provider cannot be routed by the gateway contract, so
-			// reject it here rather than advertising an unusable model.
-			if strings.TrimSpace(m.ID) == "" || strings.TrimSpace(m.Model) == "" || strings.TrimSpace(m.Provider) == "" || len(m.Model) > 256 {
+			if !m.validAdminModel() {
 				http.Error(w, "invalid gateway model", 503)
 				return
 			}

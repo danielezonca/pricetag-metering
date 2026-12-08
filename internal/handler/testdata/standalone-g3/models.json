@@ -1,0 +1,27 @@
+[
+  {
+    "id": "o-model",
+    "provider": "openai",
+    "model": "o-model"
+  },
+  {
+    "id": "a-model",
+    "provider": "anthropic",
+    "model": "a-model"
+  },
+  {
+    "id": "dual",
+    "provider": "vertex",
+    "model": "vertex/target"
+  },
+  {
+    "id": "alias",
+    "provider": "vertex",
+    "model": "vertex/different-id"
+  },
+  {
+    "id": "multiple-provider-model",
+    "provider": "fixture",
+    "model": "another-target"
+  }
+]

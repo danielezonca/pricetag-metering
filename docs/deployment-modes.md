@@ -41,6 +41,26 @@ These changes apply only in standalone mode:
   templates before standalone support, and standalone mode serves exactly the
   former standalone variants.
 
+## Global model catalog
+
+PriceTag serves configured model discovery at `GET /api/v1/models`. The
+dedicated `MODEL_CATALOG_API_SECRET` authenticates this route. The catalog
+describes configured models across the deployment. Live routability,
+upstream-target inspection and principal entitlements have separate interfaces.
+
+`MODEL_CATALOG_SOURCE` defaults to `kubernetes`. To use Mini's existing
+configured model projection, set `MODEL_CATALOG_SOURCE=standalone-file`,
+`DEPLOYMENT_MODE=standalone` and `GATEWAY_MODELS_FILE` to the mounted
+`models.json`. Disable Kubernetes adapter configuration for that choice.
+An unreadable, missing or invalid file returns HTTP 503. An explicit empty
+JSON array returns `{"object":"list","data":[]}`.
+
+Standalone uses the same compatibility fields as Helm's configured catalog.
+The public ID is both `id` and `provider_refs[].targetModel`. The configured
+logical provider is `owned_by` and `provider_refs[].providerName`. The format is
+empty and the weight is 1. The standalone administrative catalog continues to
+report the upstream target.
+
 ## Management API contracts
 
 `GET /api/v1/management/users` and `GET /api/v1/management/budgets` both

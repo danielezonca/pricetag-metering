@@ -639,3 +639,37 @@ func TestM2MAuthAndLoginValidatorDefaults(t *testing.T) {
 		t.Fatal("explicit M2M_AUTH_REQUIRED=false must be honoured")
 	}
 }
+
+func TestModelCatalogSourceConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, mode, path, overlay, fallback string
+		wantError                                   bool
+	}{
+		{name: "default Kubernetes even when file is present", mode: "standalone", path: "models.json"},
+		{name: "explicit Kubernetes", source: "kubernetes", overlay: "overlay"},
+		{name: "standalone file", source: "standalone-file", mode: "standalone", path: "models.json"},
+		{name: "blank path", source: "standalone-file", mode: "standalone", path: " ", wantError: true},
+		{name: "wrong mode", source: "standalone-file", mode: "cluster", path: "models.json", wantError: true},
+		{name: "conflicting adapter", source: "standalone-file", mode: "standalone", path: "models.json", overlay: "overlay", wantError: true},
+		{name: "conflicting fallback group", source: "standalone-file", mode: "standalone", path: "models.json", fallback: "group", wantError: true},
+		{name: "unknown source", source: "other", wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MODEL_CATALOG_SOURCE", tc.source)
+			t.Setenv("DEPLOYMENT_MODE", tc.mode)
+			t.Setenv("GATEWAY_MODELS_FILE", tc.path)
+			t.Setenv("ROUTING_OVERLAY_CONFIGMAPS", tc.overlay)
+			t.Setenv("MODEL_CRD_FALLBACK_GROUP", tc.fallback)
+			if tc.mode == "standalone" {
+				t.Setenv("MANAGEMENT_API_SECRET", "synthetic-management")
+				t.Setenv("MANAGEMENT_PUBLIC_ORIGIN", "https://gateway.example")
+			} else {
+				t.Setenv("MANAGEMENT_API_SECRET", "")
+			}
+			cfg := Load()
+			if err := cfg.Validate(); (err != nil) != tc.wantError {
+				t.Fatalf("Validate() = %v, want error %t", err, tc.wantError)
+			}
+		})
+	}
+}

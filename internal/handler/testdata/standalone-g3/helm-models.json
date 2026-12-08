@@ -1,0 +1,65 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "o-model",
+      "owned_by": "openai",
+      "provider_refs": [
+        {
+          "providerName": "openai",
+          "targetModel": "o-model",
+          "apiFormat": "",
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "a-model",
+      "owned_by": "anthropic",
+      "provider_refs": [
+        {
+          "providerName": "anthropic",
+          "targetModel": "a-model",
+          "apiFormat": "",
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "dual",
+      "owned_by": "vertex",
+      "provider_refs": [
+        {
+          "providerName": "vertex",
+          "targetModel": "dual",
+          "apiFormat": "",
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "alias",
+      "owned_by": "vertex",
+      "provider_refs": [
+        {
+          "providerName": "vertex",
+          "targetModel": "alias",
+          "apiFormat": "",
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "multiple-provider-model",
+      "owned_by": "fixture",
+      "provider_refs": [
+        {
+          "providerName": "fixture",
+          "targetModel": "multiple-provider-model",
+          "apiFormat": "",
+          "weight": 1
+        }
+      ]
+    }
+  ]
+}
