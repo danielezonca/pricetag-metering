@@ -98,6 +98,9 @@ func ParseDeploymentMode(raw string) (DeploymentMode, error) {
 	}
 }
 
+// ModelCatalogStandaloneFile selects the configured standalone catalog.
+const ModelCatalogStandaloneFile = "standalone-file"
+
 // Config is the resolved runtime configuration.
 type Config struct {
 	// DeploymentMode owns behavior that differs between the cluster and
@@ -108,6 +111,7 @@ type Config struct {
 	ManagementAPISecret    string
 	ManagementPublicOrigin string
 	GatewayModelsFile      string
+	ModelCatalogSource     string
 	MaaSAPITLS             MaaSAPITLS
 
 	// DatabaseURL is the PostgreSQL connection string. Required.
@@ -545,6 +549,7 @@ func Load() Config {
 		ManagementAPISecret:      os.Getenv("MANAGEMENT_API_SECRET"),
 		ManagementPublicOrigin:   normalizePublicOrigin(os.Getenv("MANAGEMENT_PUBLIC_ORIGIN")),
 		GatewayModelsFile:        os.Getenv("GATEWAY_MODELS_FILE"),
+		ModelCatalogSource:       strings.TrimSpace(os.Getenv("MODEL_CATALOG_SOURCE")),
 		DBMaxIdleConns:           envInt("DB_MAX_IDLE_CONNS", 10),
 		DBConnMaxLifetimeSeconds: envInt("DB_CONN_MAX_LIFETIME_SECONDS", 14400),
 		EventSource:              envDefault("EVENT_SOURCE", "ai-gateway"),
@@ -684,6 +689,18 @@ func (c Config) Validate() error {
 	}
 	if _, err := ParseDeploymentMode(string(c.DeploymentMode)); err != nil {
 		return err
+	}
+	switch c.ModelCatalogSource {
+	case "", "kubernetes":
+	case ModelCatalogStandaloneFile:
+		if !c.StandaloneManagement() || strings.TrimSpace(c.GatewayModelsFile) == "" {
+			return fmt.Errorf("MODEL_CATALOG_SOURCE=standalone-file requires DEPLOYMENT_MODE=standalone and GATEWAY_MODELS_FILE")
+		}
+		if c.Kubernetes.Enabled() || c.Kubernetes.ModelFallbackGroup != "" {
+			return fmt.Errorf("MODEL_CATALOG_SOURCE=standalone-file conflicts with Kubernetes adapter configuration")
+		}
+	default:
+		return fmt.Errorf("MODEL_CATALOG_SOURCE must be kubernetes or standalone-file")
 	}
 	if c.MaaSAPITLS.InsecureSkipVerify && c.MaaSAPITLS.CAFile != "" {
 		return fmt.Errorf("MAAS_API_CA_FILE and MAAS_API_INSECURE_SKIP_VERIFY are mutually exclusive")

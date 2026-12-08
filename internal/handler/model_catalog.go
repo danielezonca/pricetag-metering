@@ -1,9 +1,11 @@
 package handler
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 
+	"github.com/redhat-et/pricetag-metering/internal/config"
 	"github.com/redhat-et/pricetag-metering/internal/k8s"
 )
 
@@ -11,11 +13,20 @@ import (
 // decision. Route/AuthPolicy authenticates the caller; the catalog intentionally
 // does not require a MaaS inference key.
 type ModelCatalogHandler struct {
-	client *k8s.Client
+	listModels func(context.Context) ([]k8s.ModelInfo, error)
 }
 
-func NewModelCatalogHandler(client *k8s.Client) *ModelCatalogHandler {
-	return &ModelCatalogHandler{client: client}
+func NewModelCatalogHandler(client *k8s.Client, cfg config.Config) *ModelCatalogHandler {
+	if cfg.ModelCatalogSource == config.ModelCatalogStandaloneFile {
+		path := cfg.GatewayModelsFile
+		return &ModelCatalogHandler{listModels: func(context.Context) ([]k8s.ModelInfo, error) {
+			return listStandaloneModels(path)
+		}}
+	}
+	if client != nil {
+		return &ModelCatalogHandler{listModels: client.ListModels}
+	}
+	return &ModelCatalogHandler{}
 }
 
 type modelCatalogResponse struct {
@@ -36,11 +47,11 @@ func (h *ModelCatalogHandler) Handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	if h.client == nil {
+	if h.listModels == nil {
 		http.Error(w, "model catalog unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	models, err := h.client.ListModels(r.Context())
+	models, err := h.listModels(r.Context())
 	if err != nil {
 		slog.Error("global model catalog lookup failed", "error", err)
 		http.Error(w, "model catalog unavailable", http.StatusServiceUnavailable)

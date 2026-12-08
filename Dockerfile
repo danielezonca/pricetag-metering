@@ -18,10 +18,10 @@ FROM registry.access.redhat.com/ubi9/ubi-minimal:9.9@sha256:8f9823218c47955ba8bb
 
 # UBI 9.9 still ships libzstd 1.5.5-1.el9. Pin the fixed release from the
 # UBI repos until the base image refreshes.
-RUN microdnf upgrade -y libzstd-1.5.5-1.el9_9.1 \
- && microdnf clean all \
- && rpm -q libzstd \
- && test "$(rpm -q --qf '%{VERSION}-%{RELEASE}' libzstd)" = "1.5.5-1.el9_9.1"
+# Mini's standalone source builder scans single-line Dockerfile instructions.
+RUN microdnf upgrade -y libzstd-1.5.5-1.el9_9.1 && microdnf clean all && rpm -q libzstd && test "$(rpm -q --qf '%{VERSION}-%{RELEASE}' libzstd)" = "1.5.5-1.el9_9.1"
+
+LABEL io.enmaas.pricetag.model-catalog-source="standalone-file"
 
 WORKDIR /
 COPY --from=builder /metering-service /metering-service

@@ -414,7 +414,7 @@ func main() {
 		partnerUsersHandler.SetConfig(cfg)
 		partnerUsersHandler.SetUserHeader(cfg.UserHeader)
 		partnerUserUsageHandler := handler.NewPartnerUserUsageHandler(store)
-		modelCatalogHandler := handler.NewModelCatalogHandler(k8sClient)
+		modelCatalogHandler := handler.NewModelCatalogHandler(k8sClient, cfg)
 		userModelPolicyHandler := handler.NewUserModelPolicyHandler(store)
 		quotaAdminHandler := handler.NewQuotaAdminHandler(store)
 		pricingDiscountHandler := handler.NewPricingDiscountHandler(store)
