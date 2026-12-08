@@ -91,13 +91,16 @@ required reviewers are configured.
 
 ## Manual dispatch and dry runs
 
-Manual dispatch defaults to `dry-run=true`. A main dry run checks secret
-presence, formatting, vetting, tests with PostgreSQL, an AMD64 image build,
-registry login, an SPDX SBOM, the vulnerability gate, and existing SHA-tag
-compatibility. A non-main dry run runs the same build and scan but skips
-registry credentials, login, and SHA-tag checks. Dry runs publish no images or
-signed attestations. `dry-run=false` requires `refs/heads/main`; another ref
-fails explicitly before checkout or publication.
+Manual dispatch defaults to `dry-run=true` and accepts an optional full
+40-character `commit` reachable from the selected branch tip. A main dry run
+checks secret presence, formatting, vetting, tests with PostgreSQL, an AMD64
+image build, registry login, source and image SPDX SBOMs, the vulnerability
+gate, and existing SHA-tag compatibility. A non-main dry run runs the same
+build and scan but skips registry credentials, login, and SHA-tag checks.
+Dry runs publish no images or signed attestations. A real dispatch is
+main-only and publishes only `sha-<SOURCE_SHA>`; it never moves `:main`.
+`dry-run=false` requires `refs/heads/main`; another ref fails explicitly
+before checkout or publication.
 
 **A successful dry run does not prove repository write permission.** A read-only
 robot can authenticate and pass a dry run. Verify the permission in Quay before
@@ -121,24 +124,28 @@ main pushes cannot drop an intermediate image.
    archive with `type=docker,dest=...` and `rewrite-timestamp=true`, and
    disable buildx provenance/SBOM metadata so rebuilding the same commit
    produces the same digest. Load the archive into Docker, generate its SPDX
-   SBOM from the loaded image, and scan the same archive. Fail on
-   scanner/database errors or fixable HIGH or CRITICAL vulnerabilities before
-   any image push. Unfixed vulnerabilities are outside this gate; this is not a
-   claim that the image has no vulnerabilities.
+   image SBOM from the loaded image, and scan the same archive. Generate a
+   separate source SPDX SBOM from the checked-out source tree. Upload both as
+   `metering-sbom-<SOURCE_SHA>-<run_attempt>`; the source SBOM is unsigned
+   inventory evidence. Fail on scanner/database errors or fixable HIGH or
+   CRITICAL vulnerabilities before any image push. Unfixed vulnerabilities are
+   outside this gate; this is not a claim that the image has no
+   vulnerabilities.
 2. Inspect `sha-<full commit SHA>` in the repository. Every existing tag
    must equal the freshly built digest. Missing tags can be published; matching
    tags are left untouched. Any mismatch or registry access error stops the run
    before publishing anything. The registry cannot nominate a different image
    merely by already containing the SHA tag.
 3. Use GitHub OIDC and the default workflow token to create Sigstore-signed
-   SLSA build provenance and a separate signed SPDX SBOM attestation. Both bind
-   the repository name to the built manifest digest. Signing failures stop
-   publication. The action emits `provenance.sigstore.json` and
-   `sbom.sigstore.json` bundles and creates GitHub attestation records.
-   `create-storage-record: false` suppresses artifact-metadata storage records,
-   and `push-to-registry: false` suppresses Quay OCI referrers; the workflow
-   uploads the bundles as artifacts. Signing cannot rewrite the image or its
-   digest.
+   SLSA build provenance and a separate signed image SPDX SBOM attestation.
+   Both bind the repository name to the built manifest digest. The source SBOM
+   is uploaded but not signed; use a distinct source subject if source
+   attestations are added later. Signing failures stop publication. The action
+   emits `provenance.sigstore.json` and `sbom.sigstore.json` bundles and creates
+   GitHub attestation records. `create-storage-record: false` suppresses
+   artifact-metadata storage records, and `push-to-registry: false` suppresses
+   Quay OCI referrers; the workflow uploads the bundles as artifacts. Signing
+   cannot rewrite the image or its digest.
 4. Push only a missing SHA tag. Inspect the resulting manifest and require
    its digest to equal the built digest.
 5. Record the immutable image reference in the Actions run summary and expose
@@ -215,19 +222,21 @@ Keep the currently deployed digest pinned. Do not delete or overwrite a
 ## Verify signed provenance and SBOM
 
 The workflow uses pinned Trivy 0.77.0 and `actions/attest`, with no custom
-signing token or long-lived signing key. It uploads the SBOM, filtered scan
-report, subject checksums, and signed bundles as a 90-day Actions artifact.
-`actions/attest` also records each attestation in GitHub; `create-storage-record:
-false` only suppresses artifact-metadata storage records, and
-`push-to-registry: false` suppresses the Quay OCI referrer. Keep downloaded
-signed bundles with long-lived deployment/rollback records; artifact retention
-is not an image expiration policy.
+signing token or long-lived signing key. It uploads the source and image SPDX
+documents as `metering-sbom-<SOURCE_SHA>-<run_attempt>`, and the filtered scan
+report, subject checksums, and signed image bundles as
+`metering-security-<SOURCE_SHA>-<run_attempt>`. `actions/attest` also records
+each attestation in GitHub; `create-storage-record: false` only suppresses
+artifact-metadata storage records, and `push-to-registry: false` suppresses the
+Quay OCI referrer. Keep downloaded signed bundles with long-lived
+deployment/rollback records; artifact retention is not an image expiration
+policy.
 
 Before deploying a newly published digest, download and unpack the
-`metering-security-<sha>-<attempt>` artifact, authenticate to the image registry
-as required, and verify both attestation types. Set the digest, commit, and
-artifact directory from the successful run summary and the downloaded
-artifact:
+`metering-security-<SOURCE_SHA>-<attempt>` artifact, authenticate to the image
+registry as required, and verify both attestation types. Set the digest,
+commit, and artifact directory from the successful run summary and the
+downloaded artifact:
 
 ```bash
 IMAGE='quay.io/redhat-et/pricetag-metering'

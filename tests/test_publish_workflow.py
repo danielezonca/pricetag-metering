@@ -133,6 +133,7 @@ class PublishWorkflowTests(unittest.TestCase):
             "DOCKER_INVOCATIONS_LOG": str(self.directory / "docker-invocations.jsonl"),
             "BUILT_MANIFEST": MANIFEST,
             "BUILT_DIGEST": DIGEST,
+            "SOURCE_SHA": "a" * 40,
             "GITHUB_SHA": "a" * 40,
             "GITHUB_REF": "refs/heads/main",
             "GITHUB_REPOSITORY": "redhat-et/pricetag-metering",
@@ -338,7 +339,7 @@ class PublishWorkflowTests(unittest.TestCase):
     def test_clean_image_produces_sbom_and_scan_report(self):
         result = self.run_step("Generate SBOM and enforce vulnerability policy")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(json.loads((self.directory / "metering.sbom.spdx.json").read_text())["spdxVersion"], "SPDX-2.3")
+        self.assertEqual(json.loads((self.directory / "image.spdx.json").read_text())["spdxVersion"], "SPDX-2.3")
         self.assertTrue((self.directory / "metering.vulnerabilities.json").is_file())
 
     def test_vulnerable_image_fails_the_security_gate(self):
@@ -370,10 +371,10 @@ class PublishWorkflowTests(unittest.TestCase):
     def test_security_and_both_attestations_precede_publication(self):
         names = list(self.steps)
         first_push = names.index("Push full-SHA tag")
-        for name in ["Generate SBOM and enforce vulnerability policy", "Sign build provenance", "Sign SBOM"]:
+        for name in ["Generate SBOM and enforce vulnerability policy", "Sign build provenance", "Sign image SBOM"]:
             self.assertIn(name, names)
             self.assertLess(names.index(name), first_push)
-        for name in ["Sign build provenance", "Sign SBOM"]:
+        for name in ["Sign build provenance", "Sign image SBOM"]:
             self.assertEqual(self.steps[name]["with"]["subject-checksums"], "${{ runner.temp }}/image-subjects.sha256")
             self.assertEqual(self.steps[name]["with"]["push-to-registry"], False)
             self.assertEqual(self.steps[name]["with"]["create-storage-record"], False)
@@ -387,11 +388,70 @@ class PublishWorkflowTests(unittest.TestCase):
         self.assertEqual((self.directory / "provenance.sigstore.json").read_text(), '{"signed":true}')
         self.assertFalse((self.directory / "sbom.sigstore.json").exists())
 
+    def test_source_and_image_sboms_use_a_separate_artifact(self):
+        build_steps = {step.get("name"): step for step in self.workflow["jobs"]["build"]["steps"]}
+        source = build_steps["Generate source SBOM"]
+        self.assertTrue(source["uses"].startswith("anchore/sbom-action@"))
+        self.assertEqual(source["with"]["output-file"], "${{ runner.temp }}/source.spdx.json")
+        self.assertEqual(source["with"]["upload-artifact"], False)
+        self.assertEqual(source["with"]["upload-release-assets"], False)
+
+        verify = build_steps["Verify SBOM files"]["run"]
+        self.assertIn("source.spdx.json", verify)
+        self.assertIn("image.spdx.json", verify)
+
+        upload = build_steps["Upload SBOM artifact"]
+        self.assertEqual(
+            upload["with"]["name"],
+            "metering-sbom-${{ env.SOURCE_SHA }}-${{ github.run_attempt }}",
+        )
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        self.assertIn("source.spdx.json", upload["with"]["path"])
+        self.assertIn("image.spdx.json", upload["with"]["path"])
+        self.assertNotIn("Sign source SBOM", build_steps)
+
+        security = build_steps["Retain release security evidence"]
+        self.assertEqual(
+            security["with"]["name"],
+            "metering-security-${{ env.SOURCE_SHA }}-${{ github.run_attempt }}",
+        )
+        self.assertIn("image.spdx.json", security["with"]["path"])
+
+    def test_manual_dispatch_accepts_a_reachable_source_commit(self):
+        triggers = self.workflow.get("on", self.workflow.get(True))
+        commit = triggers["workflow_dispatch"]["inputs"]["commit"]
+        self.assertEqual(commit["type"], "string")
+        self.assertEqual(commit["required"], False)
+
+        build = self.workflow["jobs"]["build"]
+        self.assertEqual(build["env"]["SOURCE_SHA"], "${{ inputs.commit || github.sha }}")
+        build_steps = {step.get("name"): step for step in build["steps"]}
+        checkout = next(step for step in build["steps"] if step.get("uses", "").startswith("actions/checkout@"))
+        self.assertEqual(checkout["with"]["fetch-depth"], 0)
+        validation = build_steps["Validate source commit"]["run"]
+        self.assertIn("git merge-base --is-ancestor", validation)
+        self.assertIn("git checkout --detach", validation)
+        self.assertLess(
+            list(build_steps).index("Validate source commit"),
+            list(build_steps).index("Build image"),
+        )
+        self.assertLess(
+            list(build_steps).index("Validate source commit"),
+            list(build_steps).index("Generate source SBOM"),
+        )
+        self.assertIn("$SOURCE_SHA", build_steps["Build image"]["run"])
+        self.assertIn("sha-$SOURCE_SHA", build_steps["Build image"]["run"])
+
+    def test_manual_dispatch_never_moves_main(self):
+        promote = self.workflow["jobs"]["promote"]
+        self.assertIn("github.event_name == 'push'", promote["if"])
+        self.assertNotIn("workflow_dispatch", promote["if"])
+
     def test_every_commit_builds_and_promotion_is_serialized_per_ref(self):
         self.assertNotIn("concurrency", self.workflow)
         build = self.workflow["jobs"]["build"]
         promote = self.workflow["jobs"]["promote"]
-        self.assertEqual(build["concurrency"]["group"], "publish-build-${{ github.sha }}")
+        self.assertEqual(build["concurrency"]["group"], "publish-build-${{ inputs.commit || github.sha }}")
         self.assertEqual(build["concurrency"]["cancel-in-progress"], False)
         self.assertEqual(promote["concurrency"]["group"], "publish-promote-${{ github.ref }}")
         self.assertEqual(promote["concurrency"]["cancel-in-progress"], False)
