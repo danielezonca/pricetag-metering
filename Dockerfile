@@ -16,6 +16,13 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /metering-se
 
 FROM registry.access.redhat.com/ubi9/ubi-minimal:9.9@sha256:8f9823218c47955ba8bb32eb9840a3c0ee5c95a026f301cc96d041afa9fec411
 
+# UBI 9.9 still ships libzstd 1.5.5-1.el9. Pin the fixed release from the
+# UBI repos until the base image refreshes.
+RUN microdnf upgrade -y libzstd-1.5.5-1.el9_9.1 \
+ && microdnf clean all \
+ && rpm -q libzstd \
+ && test "$(rpm -q --qf '%{VERSION}-%{RELEASE}' libzstd)" = "1.5.5-1.el9_9.1"
+
 WORKDIR /
 COPY --from=builder /metering-service /metering-service
 USER 1001
